@@ -37,6 +37,12 @@ function serverError(error: unknown, fallback: string) {
 export class DropfilesApi {
   private readonly http = inject(HttpClient);
 
+  private async post<T>(url: string, body: unknown, fallback: string): Promise<T> {
+    try {
+      return await firstValueFrom(this.http.post<T>(url, body, { headers: uploadHeader }));
+    } catch (error) { throw serverError(error, fallback); }
+  }
+
   images(folder = ''): Promise<SharedFolder> {
     return firstValueFrom(this.http.get<SharedFolder>(endpoint('images', '', folder)));
   }
@@ -54,10 +60,8 @@ export class DropfilesApi {
     return firstValueFrom(this.http.get<{ key: string; enabled: boolean }>(`/api/share?${params}`));
   }
 
-  async setShare(key: string, enabled: boolean): Promise<{ key: string; enabled: boolean }> {
-    try {
-      return await firstValueFrom(this.http.post<{ key: string; enabled: boolean }>('/api/share', { key, enabled }, { headers: uploadHeader }));
-    } catch (error) { throw serverError(error, enabled ? 'Could not enable the shared link.' : 'Could not disable the shared link.'); }
+  setShare(key: string, enabled: boolean): Promise<{ key: string; enabled: boolean }> {
+    return this.post('/api/share', { key, enabled }, enabled ? 'Could not enable the shared link.' : 'Could not disable the shared link.');
   }
 
   async saveState(state: UiState): Promise<UiState> {
@@ -74,16 +78,12 @@ export class DropfilesApi {
     return firstValueFrom(this.http.get<SavedItem[]>('/api/links'));
   }
 
-  async updateLink(original: string, url: string, title: string): Promise<SavedLink> {
-    try {
-      return await firstValueFrom(this.http.post<SavedLink>('/api/links', { action: 'update', original, url, title }, { headers: uploadHeader }));
-    } catch (error) { throw serverError(error, 'Could not update the link.'); }
+  updateLink(original: string, url: string, title: string): Promise<SavedLink> {
+    return this.post('/api/links', { action: 'update', original, url, title }, 'Could not update the link.');
   }
 
-  async updateNote(id: number, text: string): Promise<SavedNote> {
-    try {
-      return await firstValueFrom(this.http.post<SavedNote>('/api/links', { action: 'update', id, text }, { headers: uploadHeader }));
-    } catch (error) { throw serverError(error, 'Could not update the note.'); }
+  updateNote(id: number, text: string): Promise<SavedNote> {
+    return this.post('/api/links', { action: 'update', id, text }, 'Could not update the note.');
   }
 
   async deleteLinks(urls: string[]): Promise<string[]> {
@@ -98,13 +98,9 @@ export class DropfilesApi {
     } catch (error) { throw serverError(error, 'Could not delete selected notes.'); }
   }
 
-  async saveLink(url: string): Promise<SavedItem> {
+  saveLink(url: string): Promise<SavedItem> {
     const link = isLinkText(url);
-    try {
-      return await firstValueFrom(this.http.post<SavedItem>('/api/links', link ? { url: url.trim() } : { text: url }, { headers: uploadHeader }));
-    } catch (error) {
-      throw serverError(error, link ? 'Could not save the link.' : 'Could not save the note.');
-    }
+    return this.post('/api/links', link ? { url: url.trim() } : { text: url }, link ? 'Could not save the link.' : 'Could not save the note.');
   }
 
   async upload(file: File, folder = ''): Promise<UploadResult> {
@@ -125,19 +121,11 @@ export class DropfilesApi {
     } catch { throw new Error('Could not download the selected files.'); }
   }
 
-  async deleteFiles(folder: string, names: string[]): Promise<GroupResult> {
-    try {
-      return await firstValueFrom(this.http.post<GroupResult>('/api/delete', { folder, names }, { headers: uploadHeader }));
-    } catch (error) {
-      throw serverError(error, 'Could not delete selected files.');
-    }
+  deleteFiles(folder: string, names: string[]): Promise<GroupResult> {
+    return this.post('/api/delete', { folder, names }, 'Could not delete selected files.');
   }
 
-  async group(source: string, target: string, names: string[]): Promise<GroupResult> {
-    try {
-      return await firstValueFrom(this.http.post<GroupResult>('/api/group', { source, target, names }, { headers: uploadHeader }));
-    } catch (error) {
-      throw serverError(error, 'Could not move the selected files.');
-    }
+  group(source: string, target: string, names: string[]): Promise<GroupResult> {
+    return this.post('/api/group', { source, target, names }, 'Could not move the selected files.');
   }
 }

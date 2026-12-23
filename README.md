@@ -51,6 +51,19 @@ Use the host computer's address, not `localhost`, on other devices. If the page 
 
 Stop the server with **Ctrl+C** in its terminal. For host-only access instead, run `npm start` and visit `http://localhost:8000`.
 
+### Smaller production install (optional)
+
+The Angular build and test tools are development dependencies. Build the frontend first, then omit development dependencies from the runtime installation:
+
+```sh
+npm ci
+npm run build
+npm ci --omit=dev
+npm start -- --bind YOUR_HOST_LAN_IP --port 8000
+```
+
+The generated frontend in `dist/naphou/browser/` remains available, while npm removes development-only packages from `node_modules`. Run tests or rebuild the frontend later by reinstalling all dependencies with `npm ci`.
+
 ### Optional settings
 
 Uploads are stored in `saved-files/` by default. Choose another folder with `--folder`:
