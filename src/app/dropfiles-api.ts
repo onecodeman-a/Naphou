@@ -4,10 +4,17 @@ import { firstValueFrom } from 'rxjs';
 
 export interface SavedFile { name: string; size: number; image?: boolean }
 export interface SavedLink { url: string; title: string }
+export interface SavedNote { id: number; text: string }
+export type SavedItem = SavedLink | SavedNote;
+export const isLinkNote = (item: SavedItem): item is SavedLink => 'url' in item;
+export const isLinkText = (value: string) => {
+  if (!value || /[\x00-\x1f]/u.test(value) || /\s/u.test(value.trim())) return false;
+  try { const url = new URL(value.trim()); return url.protocol === 'http:' || url.protocol === 'https:'; } catch { return false; }
+};
 export interface FolderNode { path: string; depth: number }
 export interface StorageLocation { key: string; label: string; path: string }
-export interface ServerSettings { uploadFolder: string; linkStorage: string; metadataStorage?: string; database?: string; storageLocations?: StorageLocation[] }
-export interface UiState { tab?: 'files' | 'links'; folder?: string; view?: 'list' | 'tiles' }
+export interface ServerSettings { uploadFolder: string; database: string; storageLocations?: StorageLocation[] }
+export interface UiState { tab?: 'files' | 'links' | 'notes'; folder?: string; view?: 'list' | 'tiles' }
 export interface SharedFolder { folder: string; images: SavedFile[]; files?: SavedFile[]; folders?: string[] }
 export interface GroupResult { moved: string[]; failed: string[] }
 export interface UploadResult { name: string }
@@ -52,8 +59,8 @@ export class DropfilesApi {
     return firstValueFrom(this.http.get<FolderNode[]>('/api/folders'));
   }
 
-  links(): Promise<SavedLink[]> {
-    return firstValueFrom(this.http.get<SavedLink[]>('/api/links'));
+  links(): Promise<SavedItem[]> {
+    return firstValueFrom(this.http.get<SavedItem[]>('/api/links'));
   }
 
   async updateLink(original: string, url: string, title: string): Promise<SavedLink> {
@@ -62,18 +69,30 @@ export class DropfilesApi {
     } catch (error) { throw serverError(error, 'Could not update the link.'); }
   }
 
-  async deleteLinks(urls: string[]): Promise<string[]> {
+  async updateNote(id: number, text: string): Promise<SavedNote> {
     try {
-      const result = await firstValueFrom(this.http.post<{ deleted: string[] }>('/api/links', { action: 'delete', urls }, { headers: uploadHeader }));
-      return result.deleted;
-    } catch (error) { throw serverError(error, 'Could not delete selected links.'); }
+      return await firstValueFrom(this.http.post<SavedNote>('/api/links', { action: 'update', id, text }, { headers: uploadHeader }));
+    } catch (error) { throw serverError(error, 'Could not update the note.'); }
   }
 
-  async saveLink(url: string): Promise<SavedLink> {
+  async deleteLinks(urls: string[]): Promise<string[]> {
+    const linkUrls = urls.filter(value => !value.startsWith('note:'));
+    const noteIds = urls.filter(value => value.startsWith('note:')).map(value => Number(value.slice(5))).filter(id => Number.isInteger(id) && id > 0);
+    const body: { action: 'delete'; urls?: string[]; ids?: number[] } = { action: 'delete' };
+    if (linkUrls.length) body.urls = linkUrls;
+    if (noteIds.length) body.ids = noteIds;
     try {
-      return await firstValueFrom(this.http.post<SavedLink>('/api/links', { url }, { headers: uploadHeader }));
+      const result = await firstValueFrom(this.http.post<{ deleted: string[] }>('/api/links', body, { headers: uploadHeader }));
+      return result.deleted;
+    } catch (error) { throw serverError(error, 'Could not delete selected notes.'); }
+  }
+
+  async saveLink(url: string): Promise<SavedItem> {
+    const link = isLinkText(url);
+    try {
+      return await firstValueFrom(this.http.post<SavedItem>('/api/links', link ? { url: url.trim() } : { text: url }, { headers: uploadHeader }));
     } catch (error) {
-      throw serverError(error, 'Could not save the link.');
+      throw serverError(error, link ? 'Could not save the link.' : 'Could not save the note.');
     }
   }
 

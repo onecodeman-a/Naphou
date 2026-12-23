@@ -57,7 +57,6 @@ test('Node backend supports the app API and serves the frontend', async t => {
   const settings = await (await get('/api/settings')).json();
   const databaseFile = path.join(temp, 'data', '.dropfiles-data.sqlite');
   assert.equal(settings.database, databaseFile);
-  assert.equal(settings.linkStorage, databaseFile);
   assert.equal(settings.uploadFolder, path.join(temp, 'data'));
   assert.deepEqual(settings.storageLocations, [
     { key: 'uploadFolder', label: 'Files and folders', path: path.join(temp, 'data') },

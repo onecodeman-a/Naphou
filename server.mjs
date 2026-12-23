@@ -15,6 +15,7 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const BROWSER = path.join(ROOT, 'dist', 'naphou', 'browser');
 const MAX_BYTES = 256 * 1024 * 1024;
 const MAX_JSON = 1024 * 1024;
+const MAX_NOTE = 4000;
 const IMAGE_TYPES = new Map([
   ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.gif', 'image/gif'],
   ['.webp', 'image/webp'], ['.avif', 'image/avif'], ['.bmp', 'image/bmp'], ['.ico', 'image/x-icon'],
@@ -24,7 +25,7 @@ const IMAGE_TYPES = new Map([
 const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/index.html', ['index.html', 'text/html; charset=utf-8']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
 function validName(name) {
-  return typeof name === 'string' && name.length > 0 && name !== '.' && name !== '..' && name !== '.naphou-auth.json' && !name.startsWith('.dropfiles-') &&
+  return typeof name === 'string' && name.length > 0 && name !== '.' && name !== '..' && !name.startsWith('.') &&
     Buffer.byteLength(name, 'utf8') <= 255 && !/[\/\\\x00-\x1f\x7f-\x9f\uD800-\uDFFF]/u.test(name);
 }
 function send(res, status, body, kind = 'application/json; charset=utf-8', extra = {}) {
@@ -100,6 +101,15 @@ async function listFolders(root, output = [], prefix = '', depth = 0) {
 function validUrl(value) {
   if (typeof value !== 'string' || /[\x00-\x1f]/u.test(value)) return false;
   try { const url = new URL(value); return url.protocol === 'http:' || url.protocol === 'https:'; } catch { return false; }
+}
+function noteText(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+function validNoteText(value) {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_NOTE;
+}
+function allNotes(db) {
+  return [...db.listLinks(), ...db.listNotes()];
 }
 function dosDateTime(value) {
   const date = value instanceof Date ? value : new Date(value);
@@ -233,8 +243,8 @@ const server = http.createServer(async (req, res) => {
       send(res, 200, data, contentType);
       return;
     }
-    if (req.method === 'GET' && pathname === '/api/links') {
-      json(res, 200, db.listLinks()); return;
+    if (req.method === 'GET' && (pathname === '/api/links' || pathname === '/api/notes')) {
+      json(res, 200, allNotes(db)); return;
     }
     if (req.method === 'GET' && pathname === '/api/state') {
       json(res, 200, db.getState('ui') ?? {}); return;
@@ -244,7 +254,7 @@ const server = http.createServer(async (req, res) => {
       let data;
       try { data = await readJsonBody(req); } catch { error(res, 400, 'Invalid request body.'); return; }
       const { tab, view, folder: stateFolder } = data ?? {};
-      if ((tab !== 'files' && tab !== 'links') || (view !== 'list' && view !== 'tiles') || typeof stateFolder !== 'string' || (stateFolder && !validName(stateFolder))) {
+      if ((tab !== 'files' && tab !== 'links' && tab !== 'notes') || (view !== 'list' && view !== 'tiles') || typeof stateFolder !== 'string' || (stateFolder && !validName(stateFolder))) {
         error(res, 400, 'Enter valid app state.'); return;
       }
       const state = { tab, view, folder: stateFolder };
@@ -254,8 +264,6 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/settings') {
       json(res, 200, {
         uploadFolder: rootFolder,
-        linkStorage: db.file,
-        metadataStorage: db.file,
         database: db.file,
         storageLocations: [
           { key: 'uploadFolder', label: 'Files and folders', path: rootFolder },
@@ -294,7 +302,7 @@ const server = http.createServer(async (req, res) => {
       }
       createReadStream(file).pipe(res); return;
     }
-    if (req.method !== 'POST' || !['/api/files', '/api/group', '/api/delete', '/api/links', '/api/download-zip'].includes(pathname)) { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
+    if (req.method !== 'POST' || !['/api/files', '/api/group', '/api/delete', '/api/links', '/api/notes', '/api/download-zip'].includes(pathname)) { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
     if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'Open Dropfiles on this server to upload.'); return; }
     if (pathname === '/api/download-zip') {
       let data;
@@ -339,7 +347,7 @@ const server = http.createServer(async (req, res) => {
         json(res, 201, { name: savedName });
       } catch (err) {
         if (err.message === 'too-large') error(res, 413, 'Files must be 256 MB or smaller.');
-        else error(res, 500, 'Could not write the file to the shared folder.');
+        else error(res, 500, 'Could not write the file to the root folder.');
       } finally { await unlink(temp).catch(() => {}); }
       return;
     }
@@ -382,28 +390,64 @@ const server = http.createServer(async (req, res) => {
       } catch { error(res, 409, 'Could not open or create that folder.'); }
       return;
     }
-    if (pathname === '/api/links') {
+    if (pathname === '/api/links' || pathname === '/api/notes') {
       const action = data.action ?? 'add';
       const links = db.listLinks();
       if (action === 'add') {
+        const hasText = typeof data.text === 'string' || typeof data.content === 'string';
+        if (hasText) {
+          const textValue = noteText(typeof data.text === 'string' ? data.text : data.content);
+          if (!validNoteText(textValue)) { error(res, 400, `Notes must be between 1 and ${MAX_NOTE} characters.`); return; }
+          json(res, 201, db.addNote(textValue)); return;
+        }
         const urlValue = data.url;
-        if (!validUrl(urlValue)) { error(res, 400, 'Enter a valid http or https URL.'); return; }
-        const linkItem = db.addLink(urlValue);
-        json(res, 201, linkItem); return;
+        if (validUrl(urlValue) && urlValue.length <= MAX_NOTE) {
+          const linkItem = db.addLink(urlValue);
+          json(res, 201, linkItem); return;
+        }
+        if (typeof urlValue === 'string' && urlValue.trim() && urlValue.length <= MAX_NOTE && !/^[a-z][a-z0-9+.-]*:/i.test(urlValue.trim()) && !/[\x00-\x1f]/u.test(urlValue)) {
+          const textValue = noteText(urlValue);
+          if (!validNoteText(textValue)) { error(res, 400, `Notes must be between 1 and ${MAX_NOTE} characters.`); return; }
+          json(res, 201, db.addNote(textValue)); return;
+        }
+        error(res, 400, 'Enter a note or a valid http or https URL.'); return;
       }
       if (action === 'update') {
+        const isNote = typeof data.text === 'string' || typeof data.content === 'string' || data.id !== undefined || (typeof data.key === 'string' && data.key.startsWith('note:'));
+        if (isNote) {
+          const key = typeof data.key === 'string' ? data.key : '';
+          const id = Number(data.id ?? (key.startsWith('note:') ? key.slice(5) : NaN));
+          const textValue = noteText(typeof data.text === 'string' ? data.text : data.content);
+          if (!Number.isInteger(id) || id <= 0 || !validNoteText(textValue)) { error(res, 400, `Notes must be between 1 and ${MAX_NOTE} characters.`); return; }
+          if (!db.updateNote(id, textValue)) { error(res, 404, 'Note not found.'); return; }
+          json(res, 200, { id, text: textValue }); return;
+        }
         const { original, url: nextUrl, title } = data;
-        if (!validUrl(original) || !validUrl(nextUrl) || typeof title !== 'string' || !title.trim() || title.length > 500) { error(res, 400, 'Enter valid link details.'); return; }
+        if (!validUrl(original) || !validUrl(nextUrl) || nextUrl.length > MAX_NOTE || typeof title !== 'string' || !title.trim() || title.length > 500) { error(res, 400, 'Enter valid link details.'); return; }
         if (links.some(item => item.url === nextUrl && item.url !== original)) { error(res, 409, 'That URL is already saved.'); return; }
         if (!db.updateLink(original, nextUrl, title.trim())) { error(res, 404, 'Link not found.'); return; }
         json(res, 200, { url: nextUrl, title: title.trim() }); return;
       }
       if (action === 'delete') {
-        const urls = data.urls;
-        if (!Array.isArray(urls) || !urls.length || urls.some(value => !validUrl(value))) { error(res, 400, 'Enter valid link details.'); return; }
-        json(res, 200, { deleted: db.deleteLinks(urls) }); return;
+        const inputUrls = Array.isArray(data.urls) ? [...data.urls] : [];
+        const ids = Array.isArray(data.ids) ? data.ids.map(Number) : [];
+        if (Array.isArray(data.keys)) {
+          for (const key of data.keys) {
+            if (typeof key !== 'string') { error(res, 400, 'Enter valid note details.'); return; }
+            const match = /^note:(\d+)$/.exec(key);
+            if (match) ids.push(Number(match[1]));
+            else if (/^\d+$/.test(key)) ids.push(Number(key));
+            else inputUrls.push(key);
+          }
+        }
+        if ((!inputUrls.length && !ids.length) || inputUrls.some(value => !validUrl(value)) || ids.some(id => !Number.isInteger(id) || id <= 0)) {
+          error(res, 400, 'Enter valid note details.'); return;
+        }
+        const deletedUrls = inputUrls.length ? db.deleteLinks(inputUrls) : [];
+        const deletedIds = ids.length ? db.deleteNotes(ids) : [];
+        json(res, 200, { deleted: [...deletedUrls, ...deletedIds.map(id => `note:${id}`)] }); return;
       }
-      error(res, 400, 'Enter valid link details.'); return;
+      error(res, 400, 'Enter valid note details.'); return;
     }
   } catch (err) {
     if (!res.headersSent) {

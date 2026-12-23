@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
-import { DropfilesApi, FolderNode, imageUrl, SavedFile, SavedLink, StorageLocation, UiState } from './dropfiles-api';
+import { DropfilesApi, FolderNode, imageUrl, isLinkNote, isLinkText, SavedFile, SavedItem, SavedLink, SavedNote, StorageLocation, UiState } from './dropfiles-api';
 import { AuthApi } from './auth-api';
 
 interface Entry {
@@ -14,6 +14,24 @@ interface Entry {
 const isImage = (file: File) => file.type.startsWith('image/') ||
   (!file.type && /\.(apng|avif|bmp|gif|heic|heif|ico|jfif|jpe?g|png|svg|tiff?|webp)$/i.test(file.name));
 const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
+
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] ?? char);
+
+export function markdownToHtml(markdown: string) {
+  return escapeHtml(markdown).split(/\r?\n/).map(line => {
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    let content = heading ? heading[2] : line;
+    content = content
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    if (heading) return `<strong>${content}</strong>`;
+    if (/^[-*]\s+/.test(content)) return `• ${content.replace(/^[-*]\s+/, '')}`;
+    return content;
+  }).join('<br>');
+}
+
 
 @Component({
   selector: 'app-dropfiles',
@@ -37,7 +55,8 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   private dragDepth = 0;
   private destroyed = false;
   readonly entries = signal<Entry[]>([]);
-  readonly links = signal<SavedLink[]>([]);
+  readonly links = signal<SavedItem[]>([]);
+  readonly notes = this.links;
   readonly folderTree = signal<FolderNode[]>([]);
   readonly storageLocations = signal<StorageLocation[]>([]);
   readonly activeTab = signal<'files' | 'links'>('files');
@@ -53,8 +72,11 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly linkUrl = signal('');
   readonly selectedLinks = signal(new Set<string>());
   readonly editingLink = signal<SavedLink | null>(null);
+  readonly editingNote = signal<SavedNote | null>(null);
   readonly editUrl = signal('');
   readonly editTitle = signal('');
+  readonly editNoteText = signal('');
+  readonly maxNoteLength = 4000;
   readonly busy = signal(false);
   readonly dragging = signal(false);
   readonly folder = signal('Connecting to server…');
@@ -88,6 +110,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       const state = await this.api.state();
       if (this.destroyed) return;
       if (state.tab === 'files' || state.tab === 'links') this.activeTab.set(state.tab);
+      else if (state.tab === 'notes') this.activeTab.set('links');
       if (state.view === 'list' || state.view === 'tiles') this.viewMode.set(state.view);
       if (typeof state.folder === 'string') this.currentFolder.set(state.folder);
     } catch { /* Keep defaults if saved app state is unavailable. */ }
@@ -163,24 +186,40 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       this.folderTree.set(tree);
       this.storageLocations.set(settings.storageLocations ?? [
         { key: 'uploadFolder', label: 'Files and folders', path: settings.uploadFolder },
-        { key: 'database', label: 'SQLite database (links, metadata, app state)', path: settings.database ?? settings.linkStorage },
+        { key: 'database', label: 'SQLite database (links, metadata, app state)', path: settings.database },
       ]);
     } catch { this.notice.set({ text: 'Could not load server settings.', error: true }); }
   }
 
+  isLink(item: SavedItem): item is SavedLink { return isLinkNote(item); }
+
+  itemKey(item: SavedItem) { return isLinkNote(item) ? item.url : `note:${item.id}`; }
+
+  notePreview(text: string) { return text.length > 120 ? `${text.slice(0, 120)}...` : text; }
+
+  markdown(text: string) { return markdownToHtml(text); }
+
   async loadLinks() {
     try { this.links.set(await this.api.links()); }
-    catch { /* The file list remains usable if link storage is unavailable. */ }
+    catch { /* The file list remains usable if note storage is unavailable. */ }
   }
 
-  toggleLink(url: string, checked: boolean) {
-    this.selectedLinks.update(previous => { const next = new Set(previous); checked ? next.add(url) : next.delete(url); return next; });
+  toggleLink(key: string, checked: boolean) {
+    this.selectedLinks.update(previous => { const next = new Set(previous); checked ? next.add(key) : next.delete(key); return next; });
   }
 
-  selectAllLinks(checked: boolean) { this.selectedLinks.set(new Set(checked ? this.links().map(link => link.url) : [])); }
+  selectAllLinks(checked: boolean) { this.selectedLinks.set(new Set(checked ? this.links().map(item => this.itemKey(item)) : [])); }
 
-  openLinkEditor(link: SavedLink) {
-    this.editingLink.set(link); this.editUrl.set(link.url); this.editTitle.set(link.title);
+  openLinkEditor(item: SavedItem) {
+    if (!isLinkNote(item)) return;
+    this.editingNote.set(null);
+    this.editingLink.set(item); this.editUrl.set(item.url); this.editTitle.set(item.title);
+  }
+
+  openNoteEditor(item: SavedItem) {
+    if (isLinkNote(item)) return;
+    this.editingLink.set(null);
+    this.editingNote.set(item); this.editNoteText.set(item.text);
   }
 
   async saveLinkEdit(dialog: HTMLDialogElement) {
@@ -188,7 +227,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     if (!current) return;
     try {
       const updated = await this.api.updateLink(current.url, this.editUrl().trim(), this.editTitle().trim());
-      this.links.update(items => items.map(link => link.url === current.url ? updated : link));
+      this.links.update(items => items.map(item => isLinkNote(item) && item.url === current.url ? updated : item));
       this.selectedLinks.update(selected => { const next = new Set(selected); next.delete(current.url); return next; });
       dialog.close();
       this.editingLink.set(null);
@@ -196,28 +235,57 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not update the link.', error: true }); }
   }
 
-  async deleteLinks(urls: string[]) {
-    if (!urls.length || !confirm(`Permanently delete ${urls.length} selected ${urls.length === 1 ? 'link' : 'links'}? This cannot be undone.`)) return;
+  async saveNoteEdit(dialog: HTMLDialogElement) {
+    const current = this.editingNote();
+    if (!current) return;
+    const text = this.editNoteText().trim();
+    if (!text) { this.notice.set({ text: 'Enter a note.', error: true }); return; }
+    if (text.length > this.maxNoteLength) { this.notice.set({ text: `Notes must be ${this.maxNoteLength} characters or fewer.`, error: true }); return; }
     try {
-      const deleted = new Set(await this.api.deleteLinks(urls));
-      this.links.update(items => items.filter(link => !deleted.has(link.url)));
+      const updated = await this.api.updateNote(current.id, text);
+      const key = `note:${current.id}`;
+      this.links.update(items => items.map(item => this.itemKey(item) === key ? updated : item));
+      this.selectedLinks.update(selected => { const next = new Set(selected); next.delete(key); return next; });
+      dialog.close();
+      this.editingNote.set(null);
+      this.notice.set({ text: 'Note updated.', error: false });
+    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not update the note.', error: true }); }
+  }
+
+  async deleteLinks(keys: string[]) {
+    if (!keys.length || !confirm(`Permanently delete ${keys.length} selected ${keys.length === 1 ? 'note' : 'notes'}? This cannot be undone.`)) return;
+    try {
+      const deleted = new Set(await this.api.deleteLinks(keys));
+      this.links.update(items => items.filter(item => !deleted.has(this.itemKey(item))));
       this.selectedLinks.set(new Set());
-      this.notice.set({ text: `Deleted ${deleted.size} ${deleted.size === 1 ? 'link' : 'links'}.`, error: false });
-    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not delete links.', error: true }); }
+      this.notice.set({ text: `Deleted ${deleted.size} ${deleted.size === 1 ? 'note' : 'notes'}.`, error: false });
+    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not delete notes.', error: true }); }
   }
 
   async saveLink() {
-    const url = this.linkUrl().trim();
-    if (this.busy() || !url) return;
+    const content = this.linkUrl().trim();
+    if (this.busy() || !content) return;
+    if (content.length > this.maxNoteLength) {
+      this.notice.set({ text: `Notes must be ${this.maxNoteLength} characters or fewer.`, error: true });
+      return;
+    }
+    const isLink = isLinkText(content);
     try {
-      const link = await this.api.saveLink(url);
-      this.links.update(items => [...items, link]);
+      const saved = await this.api.saveLink(content);
+      if (isLink && isLinkNote(saved)) {
+        this.links.update(items => [...items, saved]);
+        this.notice.set({ text: 'Link saved for everyone using this Dropfiles server.', error: false });
+      } else {
+        const note: SavedNote = !isLinkNote(saved) ? saved : { id: Date.now(), text: content };
+        this.links.update(items => [...items, note]);
+        this.notice.set({ text: 'Note saved for everyone using this Dropfiles server.', error: false });
+      }
       this.linkUrl.set('');
-      this.notice.set({ text: 'Link saved for everyone using this Dropfiles server.', error: false });
     } catch (error) {
-      this.notice.set({ text: error instanceof Error ? error.message : 'Could not save the link.', error: true });
+      this.notice.set({ text: error instanceof Error ? error.message : isLink ? 'Could not save the link.' : 'Could not save the note.', error: true });
     }
   }
+
 
   ngOnDestroy() {
     this.destroyed = true;
@@ -254,7 +322,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     } catch {
       if (this.destroyed || version !== this.listingVersion) return;
       if (this.folder() === 'Connecting to server…') this.folder.set('Unavailable');
-      this.notice.set({ text: 'Couldn’t load the shared folder. Make sure the Dropfiles server is running, then refresh.', error: true });
+      this.notice.set({ text: 'Couldn’t load the root folder. Make sure the Dropfiles server is running, then refresh.', error: true });
     } finally {
       if (version === this.listingVersion) this.loading.set(false);
     }

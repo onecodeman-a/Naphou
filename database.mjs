@@ -1,36 +1,14 @@
 import { DatabaseSync } from 'node:sqlite';
-import { chmodSync, existsSync, readFileSync, renameSync } from 'node:fs';
+import { chmodSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { authFile, DEFAULT_PASSWORD, passwordRecord } from './auth.mjs';
+import { DEFAULT_PASSWORD, passwordRecord } from './auth.mjs';
 
 export const DATABASE_FILENAME = '.dropfiles-data.sqlite';
 export const databasePath = folder => path.join(folder, DATABASE_FILENAME);
 
-const legacyLinksFile = folder => path.join(folder, '.dropfiles-links.json');
 const now = () => new Date().toISOString();
 const sessionHash = token => createHash('sha256').update(token).digest('hex');
-
-function moveLegacyFile(file) {
-  if (!existsSync(file)) return;
-  try { renameSync(file, `${file}.migrated`); } catch { /* Keep the legacy file if it cannot be renamed. */ }
-}
-
-function readLegacyAuth(folder) {
-  try {
-    const parsed = JSON.parse(readFileSync(authFile(folder), 'utf8'));
-    if (typeof parsed.salt !== 'string' || typeof parsed.hash !== 'string' || typeof parsed.mustChange !== 'boolean') return null;
-    return parsed;
-  } catch { return null; }
-}
-
-function readLegacyLinks(folder) {
-  try {
-    const parsed = JSON.parse(readFileSync(legacyLinksFile(folder), 'utf8'));
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(item => item && typeof item.url === 'string' && typeof item.title === 'string');
-  } catch { return []; }
-}
 
 export function openDatabase(folder) {
   const file = databasePath(folder);
@@ -62,6 +40,12 @@ export function openDatabase(folder) {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      text TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS files (
       folder TEXT NOT NULL,
       name TEXT NOT NULL,
@@ -89,7 +73,6 @@ export function openDatabase(folder) {
     INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `);
-  const getMetadataStatement = sqlite.prepare('SELECT value FROM app_metadata WHERE key = ?');
   const setMetadataStatement = sqlite.prepare(`
     INSERT INTO app_metadata (key, value, updated_at) VALUES (?, ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
@@ -104,6 +87,10 @@ export function openDatabase(folder) {
   const insertLinkStatement = sqlite.prepare('INSERT INTO links (url, title, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(url) DO NOTHING');
   const updateLinkStatement = sqlite.prepare('UPDATE links SET url = ?, title = ?, updated_at = ? WHERE url = ?');
   const deleteLinkStatement = sqlite.prepare('DELETE FROM links WHERE url = ?');
+  const listNotesStatement = sqlite.prepare('SELECT id, text FROM notes ORDER BY created_at, id');
+  const insertNoteStatement = sqlite.prepare('INSERT INTO notes (text, created_at, updated_at) VALUES (?, ?, ?)');
+  const updateNoteStatement = sqlite.prepare('UPDATE notes SET text = ?, updated_at = ? WHERE id = ?');
+  const deleteNoteStatement = sqlite.prepare('DELETE FROM notes WHERE id = ?');
   const upsertFileStatement = sqlite.prepare(`
     INSERT INTO files (folder, name, size, image, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(folder, name) DO UPDATE SET size = excluded.size, image = excluded.image, updated_at = excluded.updated_at
@@ -122,21 +109,11 @@ export function openDatabase(folder) {
   function ensureAuthRecord() {
     const existing = getAuthStatement.get();
     if (existing) return { salt: existing.salt, hash: existing.hash, mustChange: Boolean(existing.must_change) };
-    const legacy = readLegacyAuth(folder);
-    const record = legacy ?? passwordRecord(DEFAULT_PASSWORD, true);
+    const record = passwordRecord(DEFAULT_PASSWORD, true);
     writeAuthRecordRecord(record);
-    if (legacy) moveLegacyFile(authFile(folder));
     return record;
   }
 
-  const legacyLinks = listLinksStatement.all().length === 0 ? readLegacyLinks(folder) : [];
-  if (legacyLinks.length) {
-    transaction(() => {
-      const timestamp = now();
-      for (const item of legacyLinks) insertLinkStatement.run(item.url, item.title, timestamp, timestamp);
-    });
-    moveLegacyFile(legacyLinksFile(folder));
-  }
   ensureAuthRecord();
 
   return {
@@ -148,16 +125,7 @@ export function openDatabase(folder) {
       try { return JSON.parse(row.value); } catch { return null; }
     },
     setState(key, value) { setStateStatement.run(key, JSON.stringify(value), now()); },
-    getMetadata(key) {
-      const row = getMetadataStatement.get(key);
-      if (!row) return null;
-      try { return JSON.parse(row.value); } catch { return null; }
-    },
     setMetadata(key, value) { setMetadataStatement.run(key, JSON.stringify(value), now()); },
-    getAuthRecord() {
-      const row = getAuthStatement.get();
-      return row ? { salt: row.salt, hash: row.hash, mustChange: Boolean(row.must_change) } : null;
-    },
     writeAuthRecord: writeAuthRecordRecord,
     ensureAuthRecord,
     listLinks() { return listLinksStatement.all().map(row => ({ url: row.url, title: row.title })); },
@@ -176,6 +144,22 @@ export function openDatabase(folder) {
         return deleted;
       });
     },
+    listNotes() { return listNotesStatement.all().map(row => ({ id: Number(row.id), text: row.text })); },
+    addNote(text) {
+      const timestamp = now();
+      const result = insertNoteStatement.run(text, timestamp, timestamp);
+      return { id: Number(result.lastInsertRowid), text };
+    },
+    updateNote(id, text) {
+      return updateNoteStatement.run(text, now(), id).changes > 0;
+    },
+    deleteNotes(ids) {
+      return transaction(() => {
+        const deleted = [];
+        for (const id of ids) if (deleteNoteStatement.run(id).changes > 0) deleted.push(id);
+        return deleted;
+      });
+    },
     recordFile(targetFolder, name, size, image) {
       const timestamp = now();
       upsertFileStatement.run(targetFolder, name, size, image ? 1 : 0, timestamp, timestamp);
@@ -191,10 +175,6 @@ export function openDatabase(folder) {
         for (const entry of entries) upsertFileStatement.run(targetFolder, entry.name, entry.size, entry.image ? 1 : 0, timestamp, timestamp);
       });
     },
-    listFileMetadata(targetFolder) {
-      return sqlite.prepare('SELECT folder, name, size, image, created_at, updated_at FROM files WHERE folder = ? ORDER BY name').all(targetFolder)
-        .map(row => ({ folder: row.folder, name: row.name, size: row.size, image: Boolean(row.image), createdAt: row.created_at, updatedAt: row.updated_at }));
-    },
     createSession(token, expiresAt) {
       pruneSessionsStatement.run(Date.now());
       insertSessionStatement.run(sessionHash(token), expiresAt, now());
@@ -207,6 +187,5 @@ export function openDatabase(folder) {
       return { expiresAt: Number(row.expires_at) };
     },
     deleteSession(token) { deleteSessionStatement.run(sessionHash(token)); },
-    pruneSessions() { pruneSessionsStatement.run(Date.now()); },
   };
 }

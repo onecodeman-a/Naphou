@@ -17,7 +17,7 @@ beforeEach(() => {
   api = {
     images: vi.fn<DropfilesApi['images']>().mockResolvedValue({ folder: 'saved-files', images: [] }),
     folderTree: vi.fn<DropfilesApi['folderTree']>().mockResolvedValue([]),
-    settings: vi.fn<DropfilesApi['settings']>().mockResolvedValue({ uploadFolder: '/tmp/uploads', linkStorage: '/tmp/uploads/.dropfiles-data.sqlite', database: '/tmp/uploads/.dropfiles-data.sqlite', storageLocations: [{ key: 'uploadFolder', label: 'Files and folders', path: '/tmp/uploads' }, { key: 'database', label: 'SQLite database (links, metadata, app state)', path: '/tmp/uploads/.dropfiles-data.sqlite' }] }),
+    settings: vi.fn<DropfilesApi['settings']>().mockResolvedValue({ uploadFolder: '/tmp/uploads', database: '/tmp/uploads/.dropfiles-data.sqlite', storageLocations: [{ key: 'uploadFolder', label: 'Files and folders', path: '/tmp/uploads' }, { key: 'database', label: 'SQLite database (links, metadata, app state)', path: '/tmp/uploads/.dropfiles-data.sqlite' }] }),
     state: vi.fn<DropfilesApi['state']>().mockResolvedValue({}),
     saveState: vi.fn<DropfilesApi['saveState']>().mockImplementation(async state => state),
     links: vi.fn<DropfilesApi['links']>().mockResolvedValue([]),
@@ -246,10 +246,10 @@ describe('Dropfiles', () => {
     expect(app.notice()).toMatchObject({ error: true, text: 'Moved 1 file to Summer. Couldn’t move 1.' });
   });
 
-  it('reports when the shared folder cannot be loaded', async () => {
+  it('reports when the root folder cannot be loaded', async () => {
     api.images.mockRejectedValue(new Error('Offline'));
     await openPage();
     expect(element('#folder-label').textContent?.trim()).toBe('Unavailable');
-    expect(element('#message').textContent).toContain('Couldn’t load the shared folder');
+    expect(element('#message').textContent).toContain('Couldn’t load the root folder');
   });
 });

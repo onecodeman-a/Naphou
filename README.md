@@ -14,7 +14,7 @@ To change the password from the server terminal later, run `npm run change-passw
 npm run change-password -- --folder /path/to/uploads
 ```
 
-This securely prompts for the new password without echoing it. Restart Naphou after changing it with the script so the running server reloads the credential file. The app's built-in server uses HTTP; use it only on a trusted LAN or localhost. For untrusted networks, place it behind a TLS reverse proxy and prevent direct access to the app port.
+This securely prompts for the new password without echoing it. Restart Naphou after changing it with the script. The app's built-in server uses HTTP; use it only on a trusted LAN or localhost. For untrusted networks, place it behind a TLS reverse proxy and prevent direct access to the app port.
 
 ### Requirements
 
@@ -63,7 +63,7 @@ The server defaults to port 8000; change it with `--port`. If you change the por
 
 ### Data storage
 
-The server keeps runtime metadata and app status in a SQLite database at `.dropfiles-data.sqlite` inside the configured upload folder (by default, `saved-files/`). It stores the admin credential, active sessions, saved links, indexed file metadata (name, folder, size, image flag, timestamps), and app state such as the selected tab, open folder, and list/tile view. Existing `.naphou-auth.json` and `.dropfiles-links.json` files from older versions are imported automatically on first start and renamed with a `.migrated` suffix. Uploaded files themselves remain on disk.
+The server keeps runtime metadata and app status in a SQLite database at `.dropfiles-data.sqlite` inside the configured upload folder (by default, `saved-files/`). It stores the admin credential, active sessions, saved notes and links, indexed file metadata (name, folder, size, image flag, timestamps), and app state such as the selected tab, open folder, and list/tile view. Uploaded files themselves remain on disk.
 
 ## Development and tests
 
@@ -73,13 +73,21 @@ npm test
 npm run build
 ```
 
-Frontend source and unit tests are in `src/`; Node backend integration tests are in `server.test.mjs`. `npm test` runs both suites. After changing the frontend, rebuild with `npm run build` before starting/restarting the Node.js server. The server serves the generated app from `dist/naphou/browser/`.
+For development with hot refresh, run:
+
+```sh
+npm run dev
+```
+
+This starts the backend on `http://127.0.0.1:8000` with Node's watch mode (restarting automatically when server files change) and the Angular dev server with live reload/HMR on `http://localhost:4200`. Open `http://localhost:4200`; `/api` requests are proxied to the backend automatically. Stop both processes with **Ctrl+C**.
+
+Frontend source and unit tests are in `src/`; Node backend integration tests are in `server.test.mjs`. `npm test` runs both suites. After changing the frontend for a regular server run, rebuild with `npm run build` before starting/restarting the Node.js server. The server serves the generated app from `dist/naphou/browser/`.
 
 ## Features
 
 ### Files tab
 
-- Add one or more files by dragging them into the drop area or using **Browse files**. Uploads are saved to the shared folder (or the currently open subfolder).
+- Add one or more files by dragging them into the drop area or using **Browse files**. Uploads are saved to the root folder (or the currently open subfolder).
 - Duplicate filenames get numbered suffixes; existing files are not overwritten. The server accepts files up to 256 MB each.
 - Browse saved files in **List** or **Tile** view. The list is paginated at 20 files per page, and image thumbnails load lazily.
 - Open supported image previews by clicking their thumbnail. Use the previous/next buttons or left/right arrow keys to browse images; click outside the preview or use its close button to dismiss it. Non-images cannot be previewed.
@@ -89,12 +97,14 @@ Frontend source and unit tests are in `src/`; Node backend integration tests are
 - Use the gear button by the file view controls to open a modal showing the server's nested folder structure and storage paths. The modal shows where uploads and the SQLite database are kept. File name/size/type metadata is indexed in SQLite when folders are listed and updated on upload, move, and delete.
 - The selected tab, open folder, and list/tile view are saved in the server's SQLite database and restored after refresh or server restart. Because the state is stored on the server, it is shared by everyone who signs in.
 
-### Links tab
+### Notes tab
 
-- Paste an `http://` or `https://` URL and choose **Save link**. Links are shared across devices using the same server and open in a new tab.
-- Choose **Edit** on a link to change its title or URL in a modal. Choose **Delete** for one link or select multiple and use **Delete selected**. Deletions require confirmation and cannot be undone.
-- Links are stored in the SQLite database inside the configured upload folder (by default, `saved-files/.dropfiles-data.sqlite`). They are shared by all subfolders and browser sessions.
+- Write a note or paste an `http://` or `https://` URL and choose **Save note**. Entries are shared across devices using the same server. Notes support up to 4000 characters; plain text is stored and rendered as Markdown.
+- A link keeps the original link behavior: it opens in a new tab, and **Edit** lets you change its title or URL in a modal.
+- A text note shows only its first 120 characters followed by `...` in the list. Click it to open a modal for editing the full Markdown text.
+- Choose **Delete** for one entry or select multiple and use **Delete selected**. Deletions require confirmation and cannot be undone.
+- Notes and links are stored in the SQLite database inside the configured upload folder (by default, `saved-files/.dropfiles-data.sqlite`). They are shared by all subfolders and browser sessions.
 
 ## Access and privacy
 
-This app is intended for a trusted local network, not public hosting. Anyone who can reach the server can browse, download, upload, move, or permanently delete files and can view or edit saved links. Use firewall rules and network access accordingly.
+This app is intended for a trusted local network, not public hosting. Anyone who can reach the server can browse, download, upload, move, or permanently delete files and can view or edit saved notes and links. Use firewall rules and network access accordingly.

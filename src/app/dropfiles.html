@@ -24,7 +24,7 @@
   <main>
     <nav class="tabs" aria-label="Content tabs">
       <button type="button" [class.active]="activeTab() === 'files'" (click)="setTab('files')">Files</button>
-      <button type="button" [class.active]="activeTab() === 'links'" (click)="setTab('links')">Links</button>
+      <button type="button" [class.active]="activeTab() === 'links'" (click)="setTab('links')">Notes</button>
     </nav>
     @if (activeTab() === 'files') {
     <section id="drop-zone" class="drop-zone" [class.dragging]="dragging()"
@@ -36,46 +36,64 @@
       <input #fileInput id="file-input" [disabled]="busy()" (change)="onInput(fileInput)" type="file" multiple hidden>
     </section>
     }
-    <section class="destination" aria-labelledby="links-title" [hidden]="activeTab() !== 'links'">
+    <section class="destination" aria-labelledby="notes-title" [hidden]="activeTab() !== 'links'">
       <span class="tile"><svg><use href="#file"/></svg></span>
       <div class="destination-copy">
-        <h2 id="links-title">Save a link</h2>
-        <p>Paste a web address to keep it available on every device.</p>
+        <h2 id="notes-title">Save a note</h2>
+        <p>Write a Markdown note or paste a web address to keep it available on every device.</p>
         <form (submit)="$event.preventDefault(); saveLink()" class="link-form">
-          <textarea rows="2" aria-label="Web address" placeholder="https://example.com" required
+          <textarea rows="3" aria-label="Note or web address" placeholder="Write a note in Markdown or paste a link…" required maxlength="4000"
             [value]="linkUrl()" (input)="linkUrl.set($any($event.target).value)"></textarea>
-          <button class="button button-primary" type="submit" [disabled]="!linkUrl().trim()">Save link</button>
+          <button class="button button-primary" type="submit" [disabled]="!linkUrl().trim()">Save note</button>
         </form>
         @if (links().length) {
           <div class="link-actions">
             <label><input #allLinks type="checkbox" [checked]="selectedLinks().size === links().length"
               [indeterminate]="selectedLinks().size > 0 && selectedLinks().size < links().length"
-              (change)="selectAllLinks(allLinks.checked)"> Select all links</label>
+              (change)="selectAllLinks(allLinks.checked)"> Select all notes</label>
             @if (selectedLinks().size) {
               <button class="button danger" type="button" (click)="deleteLinks([...selectedLinks()])">Delete {{ selectedLinks().size }} selected</button>
             }
           </div>
           <ul class="saved-links">
-            @for (link of links(); track link.url) {
+            @for (item of links(); track itemKey(item)) {
               <li>
-                <input type="checkbox" [attr.aria-label]="'Select ' + link.title" [checked]="selectedLinks().has(link.url)" (change)="toggleLink(link.url, $any($event.target).checked)">
-                <a [href]="link.url" target="_blank" rel="noopener noreferrer">{{ link.title }}</a>
-                <button class="button link-action" type="button" (click)="openLinkEditor(link); editor.showModal()">Edit</button>
-                <button class="button danger link-action" type="button" (click)="deleteLinks([link.url])">Delete</button>
+                <input type="checkbox" [attr.aria-label]="'Select ' + (isLink(item) ? item.title : notePreview(item.text))" [checked]="selectedLinks().has(itemKey(item))" (change)="toggleLink(itemKey(item), $any($event.target).checked)">
+                @if (isLink(item)) {
+                  <a [href]="item.url" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
+                  <button class="button link-action" type="button" (click)="openLinkEditor(item); editor.showModal()">Edit</button>
+                } @else {
+                  <button class="note-preview" type="button" [title]="'Edit note'" (click)="openNoteEditor(item); editor.showModal()"
+                    [innerHTML]="markdown(notePreview(item.text))"></button>
+                  <button class="button link-action" type="button" (click)="openNoteEditor(item); editor.showModal()">Edit</button>
+                }
+                <button class="button danger link-action" type="button" (click)="deleteLinks([itemKey(item)])">Delete</button>
               </li>
             }
           </ul>
         }
-        <dialog #editor class="link-editor" (close)="editingLink.set(null)" (click)="onBackdrop($event, editor)">
-          <form (submit)="$event.preventDefault(); saveLinkEdit(editor)">
-            <h2>Edit link</h2>
-            <label>Title <input type="text" required maxlength="500" [value]="editTitle()" (input)="editTitle.set($any($event.target).value)"></label>
-            <label>URL <textarea rows="3" required [value]="editUrl()" (input)="editUrl.set($any($event.target).value)"></textarea></label>
-            <div class="editor-actions">
-              <button class="button" type="button" (click)="editor.close()">Cancel</button>
-              <button class="button button-primary" type="submit">Save changes</button>
-            </div>
-          </form>
+        <dialog #editor class="link-editor" (close)="editingLink.set(null); editingNote.set(null)" (click)="onBackdrop($event, editor)">
+          @if (editingLink()) {
+            <form (submit)="$event.preventDefault(); saveLinkEdit(editor)">
+              <h2>Edit link</h2>
+              <label>Title <input type="text" required maxlength="500" [value]="editTitle()" (input)="editTitle.set($any($event.target).value)"></label>
+              <label>URL <textarea rows="3" required maxlength="4000" [value]="editUrl()" (input)="editUrl.set($any($event.target).value)"></textarea></label>
+              <div class="editor-actions">
+                <button class="button" type="button" (click)="editor.close()">Cancel</button>
+                <button class="button button-primary" type="submit">Save changes</button>
+              </div>
+            </form>
+          } @else if (editingNote()) {
+            <form (submit)="$event.preventDefault(); saveNoteEdit(editor)">
+              <h2>Edit note</h2>
+              <label>Note (Markdown) <textarea rows="14" required maxlength="4000" [value]="editNoteText()" (input)="editNoteText.set($any($event.target).value)"></textarea></label>
+              <p class="note-hint">Markdown is supported. Maximum 4000 characters.</p>
+              <div class="editor-actions">
+                <button class="button" type="button" (click)="editor.close()">Cancel</button>
+                <button class="button button-primary" type="submit">Save changes</button>
+              </div>
+            </form>
+          }
         </dialog>
       </div>
     </section>
@@ -83,14 +101,14 @@
     <section class="destination" aria-labelledby="destination-title">
       <span class="tile"><svg><use href="#folder"/></svg></span>
       <div class="destination-copy">
-        <h2 id="destination-title">Shared folder</h2>
+        <h2 id="destination-title">Root</h2>
         <p id="folder-label">{{ folder() }}{{ currentFolder() ? ' / ' + currentFolder() : '' }}</p>
       </div>
       @if (subfolders().length) {
         <label class="folder-picker">Open folder
           <select #folderPicker aria-label="Open folder" [disabled]="busy() || loading()"
             (change)="openFolder(folderPicker.value, folderPicker)">
-            <option value="" [selected]="!currentFolder()">Shared folder (root)</option>
+            <option value="" [selected]="!currentFolder()">Root</option>
             @for (name of subfolders(); track name) {
               <option [value]="name" [selected]="name === currentFolder()">{{ name }}</option>
             }
@@ -122,7 +140,7 @@
               <label>Move {{ selected().size }} selected
                 <select #moveTo (change)="moveTarget.set(moveTo.value)" [disabled]="busy() || loading()">
                   <option value="new">New subfolder</option>
-                  @if (currentFolder()) { <option value=":">Shared folder (root)</option> }
+                  @if (currentFolder()) { <option value=":">Root</option> }
                   @for (name of subfolders(); track name) {
                     @if (name !== currentFolder()) { <option [value]="':' + name">{{ name }}</option> }
                   }

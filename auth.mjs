@@ -1,10 +1,8 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import path from 'node:path';
 
 const KEY_LENGTH = 64;
 export const DEFAULT_USERNAME = 'admin';
 export const DEFAULT_PASSWORD = 'naphou';
-export const authFile = folder => path.join(folder, '.naphou-auth.json');
 
 export function passwordRecord(password, mustChange = false) {
   const salt = randomBytes(16);
