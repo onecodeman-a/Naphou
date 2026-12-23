@@ -49,6 +49,17 @@ export class DropfilesApi {
     return firstValueFrom(this.http.get<UiState>('/api/state'));
   }
 
+  shareState(key: string): Promise<{ key: string; enabled: boolean }> {
+    const params = new URLSearchParams({ key });
+    return firstValueFrom(this.http.get<{ key: string; enabled: boolean }>(`/api/share?${params}`));
+  }
+
+  async setShare(key: string, enabled: boolean): Promise<{ key: string; enabled: boolean }> {
+    try {
+      return await firstValueFrom(this.http.post<{ key: string; enabled: boolean }>('/api/share', { key, enabled }, { headers: uploadHeader }));
+    } catch (error) { throw serverError(error, enabled ? 'Could not enable the shared link.' : 'Could not disable the shared link.'); }
+  }
+
   async saveState(state: UiState): Promise<UiState> {
     try {
       return await firstValueFrom(this.http.put<UiState>('/api/state', state, { headers: uploadHeader }));

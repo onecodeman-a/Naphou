@@ -14,6 +14,7 @@
     <symbol id="list-view" viewBox="0 0 24 24"><path d="M9 5h11M9 12h11M9 19h11"/><circle cx="4" cy="5" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="19" r="1"/></symbol>
     <symbol id="tile-view" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></symbol>
     <symbol id="gear" viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1a1.8 1.8 0 0 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3.1 1.3v.2a1.8 1.8 0 0 1-3.6 0v-.2a1.8 1.8 0 0 0-3.1-1.3l-.1.1a1.8 1.8 0 0 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-1.3-3.1h-.2a1.8 1.8 0 0 1 0-3.6h.2a1.8 1.8 0 0 0 1.3-3.1l-.1-.1a1.8 1.8 0 0 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3.1-1.3v-.2a1.8 1.8 0 0 1 3.6 0v.2a1.8 1.8 0 0 0 3.1 1.3l.1-.1a1.8 1.8 0 0 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 1.3 3.1h.2a1.8 1.8 0 0 1 0 3.6h-.2a1.8 1.8 0 0 0-1.3 3.1Z"/></symbol>
+    <symbol id="share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-3.9M8.6 13.5l6.8 3.9"/></symbol>
   </svg>
   <header class="topbar">
     <div class="topbar-inner">
@@ -67,7 +68,7 @@
                     [innerHTML]="markdown(notePreview(item.text))"></button>
                   <button class="button link-action" type="button" (click)="openNoteEditor(item); editor.showModal()">Edit</button>
                 }
-                <button class="button link-action" type="button" (click)="copyShareLink(itemShareUrl(item))">Copy link</button>
+                <button class="icon-button" type="button" title="Share" [attr.aria-label]="'Share ' + (isLink(item) ? item.title : notePreview(item.text))" (click)="openShare(itemShareUrl(item), shareDialog)"><svg><use href="#share"/></svg></button>
                 <button class="button danger link-action" type="button" (click)="deleteLinks([itemKey(item)])">Delete</button>
               </li>
             }
@@ -179,7 +180,7 @@
               <p class="file-meta">{{ fileMeta(entry) }}</p>
             </div>
             @if (entry.saved) {
-              <button class="button link-action" type="button" (click)="copyShareLink(fileShareUrl(entry))">Copy link</button>
+              <button class="icon-button" type="button" title="Share" [attr.aria-label]="'Share ' + (entry.savedName ?? entry.file.name)" (click)="openShare(fileShareUrl(entry), shareDialog)"><svg><use href="#share"/></svg></button>
               <a class="button download-one" [href]="api.downloadUrl(entry.savedName ?? entry.file.name, currentFolder())" [attr.download]="entry.savedName ?? entry.file.name">Download</a>
               <span class="saved"><svg><use href="#check"/></svg> Saved</span>
             }
@@ -200,6 +201,30 @@
     </section>
     <footer><svg><use href="#lock"/></svg> Sign-in is required to view or manage shared content.</footer>
   </main>
+  <dialog #shareDialog class="share-dialog" aria-labelledby="share-dialog-title" (close)="closeShare()" (click)="onBackdrop($event, shareDialog)">
+    <div class="share-dialog-body">
+      <div class="preview-header">
+        <h2 id="share-dialog-title">Share link</h2>
+        <form method="dialog"><button class="icon-button" aria-label="Close share dialog" autofocus><svg><use href="#close"/></svg></button></form>
+      </div>
+      <p class="share-warning">{{ shareEnabled() ? 'Warning: anyone with this link can view or download this item without signing in.' : 'If you enable sharing, anyone with the link can view or download this item without signing in.' }}</p>
+      @if (shareLoading()) {
+        <p class="note-hint">Checking sharing settings…</p>
+      } @else if (!shareEnabled()) {
+        <div class="editor-actions">
+          <button class="button button-primary" type="button" [disabled]="shareBusy()" (click)="setShare(true)">Enable shared link</button>
+        </div>
+      } @else {
+        <div class="share-link-row">
+          <input type="text" readonly aria-label="Shared link" [value]="shareUrl()" (focus)="$any($event.target).select()">
+          <button class="button button-primary" type="button" [disabled]="shareBusy()" (click)="copyShareLink()">{{ shareCopied() ? 'Copied' : 'Copy link' }}</button>
+        </div>
+        <div class="editor-actions">
+          <button class="button danger" type="button" [disabled]="shareBusy()" (click)="setShare(false)">Disable shared link</button>
+        </div>
+      }
+    </div>
+  </dialog>
   <dialog #dialog id="preview" aria-labelledby="preview-title" (close)="activePreview.set(null)" (click)="onBackdrop($event, dialog)" (keydown)="onPreviewKey($event)">
     <div class="preview-header">
       <h2 id="preview-title">{{ activePreview()?.title }}</h2>

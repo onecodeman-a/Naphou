@@ -60,6 +60,10 @@ export function openDatabase(folder) {
       expires_at INTEGER NOT NULL,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS shares (
+      key TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL
+    );
   `);
 
   function transaction(action) {
@@ -101,6 +105,9 @@ export function openDatabase(folder) {
   const getSessionStatement = sqlite.prepare('SELECT expires_at FROM sessions WHERE token_hash = ?');
   const deleteSessionStatement = sqlite.prepare('DELETE FROM sessions WHERE token_hash = ?');
   const pruneSessionsStatement = sqlite.prepare('DELETE FROM sessions WHERE expires_at <= ?');
+  const isSharedStatement = sqlite.prepare('SELECT 1 AS found FROM shares WHERE key = ?');
+  const enableShareStatement = sqlite.prepare('INSERT INTO shares (key, created_at) VALUES (?, ?) ON CONFLICT(key) DO NOTHING');
+  const disableShareStatement = sqlite.prepare('DELETE FROM shares WHERE key = ?');
 
   function writeAuthRecordRecord(record) {
     upsertAuthStatement.run(record.salt, record.hash, record.mustChange ? 1 : 0, now());
@@ -187,5 +194,8 @@ export function openDatabase(folder) {
       return { expiresAt: Number(row.expires_at) };
     },
     deleteSession(token) { deleteSessionStatement.run(sessionHash(token)); },
+    isShared(key) { return Boolean(isSharedStatement.get(key)); },
+    enableShare(key) { enableShareStatement.run(key, now()); },
+    disableShare(key) { disableShareStatement.run(key); },
   };
 }

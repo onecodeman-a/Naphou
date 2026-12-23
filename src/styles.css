@@ -97,6 +97,14 @@ button:focus-visible { outline: 2px solid var(--purple); outline-offset: 3px; }
 .settings-button { flex: none; color: var(--muted); }
 .folder-dialog { width: min(560px, calc(100vw - 32px)); max-height: min(75vh, 650px); overflow-y: auto; border: 1px solid var(--line); border-radius: 14px; padding: 8px 14px 16px; }
 .folder-dialog::backdrop { background: #201833aa; }
+.share-dialog { width: min(560px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 14px; padding: 0; }
+.share-dialog::backdrop { background: #201833aa; }
+.share-dialog-body { display: grid; gap: 14px; padding: 0 18px 20px; }
+.share-dialog .preview-header { padding: 8px 0 0; }
+.share-warning { color: #7a4d00; background: #fff7e6; border: 1px solid #f0d7a2; border-radius: 9px; padding: 10px 12px; font-size: 13px; line-height: 1.45; }
+.share-link-row { display: flex; align-items: center; gap: 8px; }
+.share-link-row input { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.share-dialog .editor-actions { margin-top: 0; }
 .folder-tree { list-style: none; margin: 0; padding: 0; }
 .folder-tree li { display: flex; align-items: center; gap: 8px; min-height: 36px; padding-top: 5px; padding-bottom: 5px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .folder-tree li svg { flex: none; color: var(--purple); width: 17px; height: 17px; }

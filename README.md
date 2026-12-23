@@ -104,7 +104,7 @@ Frontend source and unit tests are in `src/`; Node backend integration tests are
 - A text note shows only its first 120 characters followed by `...` in the list. Click it to open a modal for editing the full Markdown text.
 - Choose **Delete** for one entry or select multiple and use **Delete selected**. Deletions require confirmation and cannot be undone.
 - Notes and links are stored in the SQLite database inside the configured upload folder (by default, `saved-files/.dropfiles-data.sqlite`). They are shared by all subfolders and browser sessions.
-- Use **Copy link** on a saved file or note to copy a shareable link. Opening the link checks sign-in first: signed-in users see the image, download the file, or view the note directly; visitors who are not signed in are redirected to the sign-in screen and returned to the shared item after signing in.
+- Use the **share icon** on a saved file or note to open the sharing popup. Sharing is off by default. Enabling it shows a link and a **Copy link** button with a warning that anyone with the link can view or download the item without signing in. You can disable the shared link again from the same popup. When sharing is disabled, opening the link requires sign-in and visitors who are not signed in are redirected to the sign-in screen.
 
 ## Access and privacy
 

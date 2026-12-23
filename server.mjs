@@ -134,6 +134,75 @@ function redirectToLogin(res, pathname, search = '') {
   res.writeHead(302, { Location: `/?next=${encodeURIComponent(next)}`, 'Cache-Control': 'no-store', 'Content-Length': 0 });
   res.end();
 }
+function sharePathForFile(kind, name, folder = '') {
+  const params = new URLSearchParams({ name });
+  if (folder) params.set('folder', folder);
+  return `/share/${kind}?${params}`;
+}
+function sharePathForNote(id) {
+  return `/share/note?id=${id}`;
+}
+function sharePathForLink(linkUrl) {
+  const params = new URLSearchParams({ url: linkUrl });
+  return `/share/link?${params}`;
+}
+function canonicalSharePath(pathname, searchParams) {
+  if (pathname === '/share/image' || pathname === '/share/file') {
+    const name = searchParams.get('name') ?? '';
+    const folder = searchParams.get('folder') ?? '';
+    if (!validName(name) || (folder && !validName(folder))) return null;
+    return sharePathForFile(pathname.slice('/share/'.length), name, folder);
+  }
+  if (pathname === '/share/note') {
+    const id = Number(searchParams.get('id'));
+    if (!Number.isInteger(id) || id <= 0) return null;
+    return sharePathForNote(id);
+  }
+  if (pathname === '/share/link') {
+    const linkUrl = searchParams.get('url') ?? '';
+    if (!validUrl(linkUrl) || linkUrl.length > MAX_NOTE) return null;
+    return sharePathForLink(linkUrl);
+  }
+  return null;
+}
+function parseShareKey(value) {
+  if (typeof value !== 'string' || value.length > 8192) return null;
+  try {
+    const parsed = new URL(value, 'http://localhost');
+    if (parsed.origin !== 'http://localhost') return null;
+    const key = canonicalSharePath(parsed.pathname, parsed.searchParams);
+    if (!key) return null;
+    return { pathname: parsed.pathname, searchParams: parsed.searchParams, key };
+  } catch { return null; }
+}
+async function shareTargetFor(pathname, searchParams) {
+  if (pathname === '/share/image' || pathname === '/share/file') {
+    const name = searchParams.get('name') ?? '';
+    const folder = searchParams.get('folder') ?? '';
+    const key = canonicalSharePath(pathname, searchParams);
+    if (!key) return null;
+    const file = filePathFor(rootFolder, folder, name);
+    if (!file || (pathname === '/share/image' && !IMAGE_TYPES.has(path.extname(name).toLowerCase()))) return null;
+    if (!(await checkRegularNoLink(file))) return null;
+    return { kind: pathname.slice('/share/'.length), key, file, name };
+  }
+  if (pathname === '/share/note') {
+    const key = canonicalSharePath(pathname, searchParams);
+    const id = Number(searchParams.get('id'));
+    const note = key ? db.listNotes().find(item => item.id === id) : null;
+    return note ? { kind: 'note', key, note } : null;
+  }
+  if (pathname === '/share/link') {
+    const key = canonicalSharePath(pathname, searchParams);
+    const linkUrl = searchParams.get('url') ?? '';
+    const link = key ? db.listLinks().find(item => item.url === linkUrl) : null;
+    return link ? { kind: 'link', key, link } : null;
+  }
+  return null;
+}
+function disableFileShares(folder, name) {
+  for (const kind of ['image', 'file']) db.disableShare(sharePathForFile(kind, name, folder));
+}
 function dosDateTime(value) {
   const date = value instanceof Date ? value : new Date(value);
   const year = Math.min(2107, Math.max(1980, date.getFullYear()));
@@ -257,43 +326,39 @@ const server = http.createServer(async (req, res) => {
     if (await auth.handle(req, res, pathname, json, error)) return;
     const signedIn = auth.authenticated(req);
     const needsPasswordChange = auth.mustChange(req);
-    if (pathname.startsWith('/share/') && (!signedIn || needsPasswordChange)) {
-      redirectToLogin(res, pathname, url.search); return;
+    if (pathname.startsWith('/share/')) {
+      if (req.method !== 'GET') { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
+      const shareKey = canonicalSharePath(pathname, url.searchParams);
+      const publicAccess = Boolean(shareKey) && db.isShared(shareKey);
+      if (!publicAccess && (!signedIn || needsPasswordChange)) {
+        redirectToLogin(res, pathname, url.search); return;
+      }
+      const target = await shareTargetFor(pathname, url.searchParams);
+      if (!target) {
+        if (pathname === '/share/note') { send(res, 404, sharePage('Note not found', '<p>This note is not available.</p>'), 'text/html; charset=utf-8'); return; }
+        if (pathname === '/share/link') { send(res, 404, sharePage('Link not found', '<p>This link is not available.</p>'), 'text/html; charset=utf-8'); return; }
+        send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return;
+      }
+      if (target.kind === 'note') {
+        send(res, 200, sharePage('Shared note', noteToHtml(target.note.text)), 'text/html; charset=utf-8'); return;
+      }
+      if (target.kind === 'link') {
+        const href = escapeHtmlText(target.link.url);
+        send(res, 200, sharePage(target.link.title, `<p><a href="${href}" target="_blank" rel="noopener noreferrer">${href}</a></p>`), 'text/html; charset=utf-8'); return;
+      }
+      const info = await stat(target.file);
+      if (target.kind === 'image') {
+        res.writeHead(200, { 'Content-Type': IMAGE_TYPES.get(path.extname(target.name).toLowerCase()), 'Content-Length': info.size, 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(target.name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin', 'Content-Security-Policy': "sandbox; default-src 'none'" });
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': info.size, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(target.name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      }
+      createReadStream(target.file).pipe(res); return;
     }
     if (pathname.startsWith('/api/') && (!signedIn || (needsPasswordChange && pathname !== '/api/auth/change-password'))) {
       if (req.method === 'GET' && (pathname === '/api/image' || pathname === '/api/download')) {
         redirectToLogin(res, pathname, url.search); return;
       }
       error(res, 401, signedIn ? 'Change your password before continuing.' : 'Sign in to continue.'); return;
-    }
-    if (req.method === 'GET' && pathname.startsWith('/share/')) {
-      if (pathname === '/share/note') {
-        const id = Number(url.searchParams.get('id'));
-        const note = Number.isInteger(id) && id > 0 ? db.listNotes().find(item => item.id === id) : null;
-        if (!note) { send(res, 404, sharePage('Note not found', '<p>This note is not available.</p>'), 'text/html; charset=utf-8'); return; }
-        send(res, 200, sharePage('Shared note', noteToHtml(note.text)), 'text/html; charset=utf-8'); return;
-      }
-      if (pathname === '/share/link') {
-        const linkUrl = url.searchParams.get('url') ?? '';
-        const link = db.listLinks().find(item => item.url === linkUrl);
-        if (!link) { send(res, 404, sharePage('Link not found', '<p>This link is not available.</p>'), 'text/html; charset=utf-8'); return; }
-        const href = escapeHtmlText(link.url);
-        send(res, 200, sharePage(link.title, `<p><a href="${href}" target="_blank" rel="noopener noreferrer">${href}</a></p>`), 'text/html; charset=utf-8'); return;
-      }
-      if (pathname === '/share/image' || pathname === '/share/file') {
-        const file = filePathFor(rootFolder, subfolder, name);
-        if (!file || (pathname === '/share/image' && !IMAGE_TYPES.has(path.extname(name).toLowerCase())) || !(await checkRegularNoLink(file))) {
-          send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return;
-        }
-        const info = await stat(file);
-        if (pathname === '/share/image') {
-          res.writeHead(200, { 'Content-Type': IMAGE_TYPES.get(path.extname(name).toLowerCase()), 'Content-Length': info.size, 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin', 'Content-Security-Policy': "sandbox; default-src 'none'" });
-        } else {
-          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': info.size, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-        }
-        createReadStream(file).pipe(res); return;
-      }
-      send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return;
     }
     if (req.method === 'GET' && (ASSETS.has(pathname) || /^\/[A-Za-z0-9_-]+\.(?:js|css)$/.test(pathname))) {
       const [filename, contentType] = ASSETS.get(pathname) ?? [pathname.slice(1), pathname.endsWith('.js') ? 'text/javascript' : 'text/css'];
@@ -305,6 +370,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && (pathname === '/api/links' || pathname === '/api/notes')) {
       json(res, 200, allNotes(db)); return;
+    }
+    if (req.method === 'GET' && pathname === '/api/share') {
+      const parsed = parseShareKey(url.searchParams.get('key') ?? '');
+      if (!parsed) { error(res, 400, 'Enter a valid share link.'); return; }
+      const target = await shareTargetFor(parsed.pathname, parsed.searchParams);
+      if (!target) { error(res, 404, 'That item is not available.'); return; }
+      json(res, 200, { key: parsed.key, enabled: db.isShared(parsed.key) }); return;
     }
     if (req.method === 'GET' && pathname === '/api/state') {
       json(res, 200, db.getState('ui') ?? {}); return;
@@ -362,7 +434,7 @@ const server = http.createServer(async (req, res) => {
       }
       createReadStream(file).pipe(res); return;
     }
-    if (req.method !== 'POST' || !['/api/files', '/api/group', '/api/delete', '/api/links', '/api/notes', '/api/download-zip'].includes(pathname)) { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
+    if (req.method !== 'POST' || !['/api/files', '/api/group', '/api/delete', '/api/links', '/api/notes', '/api/download-zip', '/api/share'].includes(pathname)) { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
     if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'Open Dropfiles on this server to upload.'); return; }
     if (pathname === '/api/download-zip') {
       let data;
@@ -413,6 +485,14 @@ const server = http.createServer(async (req, res) => {
     }
     let data;
     try { data = await readJsonBody(req); } catch { error(res, 400, 'Invalid request body.'); return; }
+    if (pathname === '/api/share') {
+      const parsed = parseShareKey(data?.key ?? '');
+      if (!parsed || typeof data?.enabled !== 'boolean') { error(res, 400, 'Enter a valid share setting.'); return; }
+      const target = await shareTargetFor(parsed.pathname, parsed.searchParams);
+      if (!target) { error(res, 404, 'That item is not available.'); return; }
+      if (data.enabled) db.enableShare(parsed.key); else db.disableShare(parsed.key);
+      json(res, 200, { key: parsed.key, enabled: data.enabled }); return;
+    }
     if (pathname === '/api/delete') {
       const { folder: relative, names } = data;
       if (typeof relative !== 'string' || (relative && !validName(relative)) || !Array.isArray(names) || !names.length || names.some(n => !validName(n))) { error(res, 400, 'Choose valid files to delete.'); return; }
@@ -420,7 +500,7 @@ const server = http.createServer(async (req, res) => {
         const dir = await folderPath(rootFolder, relative);
         const deleted = [], failed = [];
         for (const fileName of new Set(names)) {
-          try { const file = path.join(dir, fileName); if (!(await checkRegularNoLink(file))) throw new Error(); await unlink(file); db.deleteFile(relative, fileName); deleted.push(fileName); }
+          try { const file = path.join(dir, fileName); if (!(await checkRegularNoLink(file))) throw new Error(); await unlink(file); db.deleteFile(relative, fileName); disableFileShares(relative, fileName); deleted.push(fileName); }
           catch { failed.push(fileName); }
         }
         json(res, 200, { moved: deleted, failed });
@@ -442,6 +522,7 @@ const server = http.createServer(async (req, res) => {
             const candidate = await uniqueLink(sourceFile, to, fileName);
             try { await unlink(sourceFile); } catch (err) { await unlink(path.join(to, candidate)).catch(() => {}); throw err; }
             db.deleteFile(source, fileName);
+            disableFileShares(source, fileName);
             db.recordFile(target, candidate, sourceInfo.size, IMAGE_TYPES.has(path.extname(candidate).toLowerCase()));
             moved.push(fileName);
           } catch { failed.push(fileName); }
@@ -486,6 +567,7 @@ const server = http.createServer(async (req, res) => {
         if (!validUrl(original) || !validUrl(nextUrl) || nextUrl.length > MAX_NOTE || typeof title !== 'string' || !title.trim() || title.length > 500) { error(res, 400, 'Enter valid link details.'); return; }
         if (links.some(item => item.url === nextUrl && item.url !== original)) { error(res, 409, 'That URL is already saved.'); return; }
         if (!db.updateLink(original, nextUrl, title.trim())) { error(res, 404, 'Link not found.'); return; }
+        if (original !== nextUrl) db.disableShare(sharePathForLink(original));
         json(res, 200, { url: nextUrl, title: title.trim() }); return;
       }
       if (action === 'delete') {
@@ -505,6 +587,8 @@ const server = http.createServer(async (req, res) => {
         }
         const deletedUrls = inputUrls.length ? db.deleteLinks(inputUrls) : [];
         const deletedIds = ids.length ? db.deleteNotes(ids) : [];
+        for (const deletedUrl of deletedUrls) db.disableShare(sharePathForLink(deletedUrl));
+        for (const deletedId of deletedIds) db.disableShare(sharePathForNote(deletedId));
         json(res, 200, { deleted: [...deletedUrls, ...deletedIds.map(id => `note:${id}`)] }); return;
       }
       error(res, 400, 'Enter valid note details.'); return;

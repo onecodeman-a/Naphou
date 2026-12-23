@@ -43,6 +43,22 @@ describe('DropfilesApi', () => {
     expect(await pending).toBe(blob);
   });
 
+  it('reads and updates public share settings', async () => {
+    const key = '/share/image?name=sky.png';
+    const pendingState = api.shareState(key);
+    const stateReq = http.expectOne(req => req.url.startsWith('/api/share?key='));
+    expect(new URLSearchParams(stateReq.request.url.split('?')[1]).get('key')).toBe(key);
+    stateReq.flush({ key, enabled: false });
+    expect(await pendingState).toEqual({ key, enabled: false });
+
+    const pendingSet = api.setShare(key, true);
+    const shareReq = http.expectOne({ method: 'POST', url: '/api/share' });
+    expect(shareReq.request.body).toEqual({ key, enabled: true });
+    expect(shareReq.request.headers.get('X-Dropfiles-Upload')).toBe('1');
+    shareReq.flush({ key, enabled: true });
+    expect(await pendingSet).toEqual({ key, enabled: true });
+  });
+
   it('passes the server error to the caller', async () => {
     const pending = api.upload(new File([], 'too-large.png'));
     http.expectOne('/api/files?name=too-large.png').flush({ error: 'File is too large' }, { status: 413, statusText: 'Payload Too Large' });

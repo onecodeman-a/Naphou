@@ -89,6 +89,12 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly savedEntries = computed(() => this.entries().filter(entry => entry.saved));
   readonly notice = signal({ text: '', error: false });
   readonly activePreview = signal<{ entry: Entry; title: string; url: string } | null>(null);
+  readonly shareKey = signal('');
+  readonly shareEnabled = signal(false);
+  readonly shareBusy = signal(false);
+  readonly shareLoading = signal(false);
+  readonly shareCopied = signal(false);
+  readonly shareUrl = computed(() => this.shareKey() ? `${window.location.origin}${this.shareKey()}` : '');
   readonly pending = computed(() => this.entries().filter(entry => !entry.saved).length);
   readonly saveLabel = computed(() => this.busy() ? 'Saving…' : this.pending() === 1 ? 'Save file' : `Save ${this.pending()} files`);
 
@@ -205,7 +211,8 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   itemKey(item: SavedItem) { return isLinkNote(item) ? item.url : `note:${item.id}`; }
 
   itemShareUrl(item: SavedItem) {
-    return isLinkNote(item) ? `/share/link?url=${encodeURIComponent(item.url)}` : `/share/note?id=${item.id}`;
+    if (isLinkNote(item)) return `/share/link?${new URLSearchParams({ url: item.url })}`;
+    return `/share/note?id=${item.id}`;
   }
 
   fileShareUrl(entry: Entry) {
@@ -216,26 +223,94 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     return `/share/${image ? 'image' : 'file'}?${params}`;
   }
 
-  async copyShareLink(path: string) {
-    const absolute = `${window.location.origin}${path}`;
+  async openShare(path: string, dialog: HTMLDialogElement) {
+    this.shareKey.set(path);
+    this.shareEnabled.set(false);
+    this.shareCopied.set(false);
+    this.shareBusy.set(false);
+    this.shareLoading.set(true);
+    dialog.showModal();
+    try {
+      const state = await this.api.shareState(path);
+      if (this.shareKey() !== path) return;
+      this.shareEnabled.set(state.enabled);
+      this.shareKey.set(state.key);
+      this.shareLoading.set(false);
+    } catch (error) {
+      if (this.shareKey() !== path) return;
+      this.shareLoading.set(false);
+      this.notice.set({ text: error instanceof Error ? error.message : 'Could not load sharing settings.', error: true });
+    }
+  }
+
+  closeShare() {
+    this.shareKey.set('');
+    this.shareEnabled.set(false);
+    this.shareBusy.set(false);
+    this.shareLoading.set(false);
+    this.shareCopied.set(false);
+  }
+
+  async setShare(enabled: boolean) {
+    if (this.shareBusy() || this.shareLoading()) return;
+    const key = this.shareKey();
+    if (!key) return;
+    this.shareBusy.set(true);
+    this.shareCopied.set(false);
+    try {
+      const state = await this.api.setShare(key, enabled);
+      if (this.shareKey() !== key) return;
+      this.shareKey.set(state.key);
+      this.shareEnabled.set(state.enabled);
+      this.notice.set({ text: state.enabled ? 'Shared link enabled. Anyone with the link can open it.' : 'Shared link disabled.', error: false });
+    } catch (error) {
+      if (this.shareKey() !== key) return;
+      this.notice.set({ text: error instanceof Error ? error.message : 'Could not update sharing.', error: true });
+    } finally {
+      this.shareBusy.set(false);
+    }
+  }
+
+  async copyShareLink() {
+    if (!this.shareEnabled()) return;
+    const absolute = this.shareUrl();
+    let copied = false;
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(absolute);
-      } else {
-        const input = document.createElement('textarea');
-        input.value = absolute;
-        input.style.position = 'fixed';
-        input.style.opacity = '0';
-        document.body.appendChild(input);
-        input.select();
-        const copied = document.execCommand('copy');
-        input.remove();
-        if (!copied) throw new Error('copy-failed');
+        copied = true;
       }
-      this.notice.set({ text: 'Share link copied.', error: false });
-    } catch {
-      this.notice.set({ text: `Share link: ${absolute}`, error: true });
+    } catch { /* Fall back to a selection copy below. */ }
+    if (!copied) copied = this.copyWithSelection(absolute);
+    if (copied) {
+      this.shareCopied.set(true);
+      return;
     }
+    const field = document.querySelector<HTMLInputElement>('.share-link-row input');
+    field?.focus();
+    field?.select();
+    this.notice.set({ text: 'Could not copy automatically. The link is selected — press Ctrl+C to copy it.', error: true });
+  }
+
+  private copyWithSelection(text: string) {
+    const container = document.querySelector('dialog[open]') ?? document.body;
+    const input = document.createElement('textarea');
+    input.value = text;
+    input.setAttribute('readonly', '');
+    input.style.position = 'fixed';
+    input.style.top = '0';
+    input.style.left = '0';
+    input.style.width = '1px';
+    input.style.height = '1px';
+    input.style.opacity = '0';
+    container.appendChild(input);
+    input.focus();
+    input.select();
+    input.setSelectionRange(0, text.length);
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch { copied = false; }
+    input.remove();
+    return copied;
   }
 
   notePreview(text: string) { return text.length > 120 ? `${text.slice(0, 120)}...` : text; }

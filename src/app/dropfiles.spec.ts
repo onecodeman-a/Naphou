@@ -10,7 +10,7 @@ const notes = new File(['notes'], 'notes.txt', { type: 'text/plain' });
 
 let fixture: ComponentFixture<DropfilesComponent>;
 let app: DropfilesComponent;
-let api: { images: ReturnType<typeof vi.fn<DropfilesApi['images']>>; folderTree: ReturnType<typeof vi.fn<DropfilesApi['folderTree']>>; settings: ReturnType<typeof vi.fn<DropfilesApi['settings']>>; state: ReturnType<typeof vi.fn<DropfilesApi['state']>>; saveState: ReturnType<typeof vi.fn<DropfilesApi['saveState']>>; links: ReturnType<typeof vi.fn<DropfilesApi['links']>>; saveLink: ReturnType<typeof vi.fn<DropfilesApi['saveLink']>>; updateLink: ReturnType<typeof vi.fn<DropfilesApi['updateLink']>>; deleteLinks: ReturnType<typeof vi.fn<DropfilesApi['deleteLinks']>>; upload: ReturnType<typeof vi.fn<DropfilesApi['upload']>>; group: ReturnType<typeof vi.fn<DropfilesApi['group']>>; deleteFiles: ReturnType<typeof vi.fn<DropfilesApi['deleteFiles']>>; downloadUrl: DropfilesApi['downloadUrl']; downloadZip: ReturnType<typeof vi.fn<DropfilesApi['downloadZip']>> };
+let api: { images: ReturnType<typeof vi.fn<DropfilesApi['images']>>; folderTree: ReturnType<typeof vi.fn<DropfilesApi['folderTree']>>; settings: ReturnType<typeof vi.fn<DropfilesApi['settings']>>; state: ReturnType<typeof vi.fn<DropfilesApi['state']>>; shareState: ReturnType<typeof vi.fn<DropfilesApi['shareState']>>; setShare: ReturnType<typeof vi.fn<DropfilesApi['setShare']>>; saveState: ReturnType<typeof vi.fn<DropfilesApi['saveState']>>; links: ReturnType<typeof vi.fn<DropfilesApi['links']>>; saveLink: ReturnType<typeof vi.fn<DropfilesApi['saveLink']>>; updateLink: ReturnType<typeof vi.fn<DropfilesApi['updateLink']>>; deleteLinks: ReturnType<typeof vi.fn<DropfilesApi['deleteLinks']>>; upload: ReturnType<typeof vi.fn<DropfilesApi['upload']>>; group: ReturnType<typeof vi.fn<DropfilesApi['group']>>; deleteFiles: ReturnType<typeof vi.fn<DropfilesApi['deleteFiles']>>; downloadUrl: DropfilesApi['downloadUrl']; downloadZip: ReturnType<typeof vi.fn<DropfilesApi['downloadZip']>> };
 const element = <T extends HTMLElement>(selector: string) => fixture.nativeElement.querySelector(selector) as T;
 
 beforeEach(() => {
@@ -19,6 +19,8 @@ beforeEach(() => {
     folderTree: vi.fn<DropfilesApi['folderTree']>().mockResolvedValue([]),
     settings: vi.fn<DropfilesApi['settings']>().mockResolvedValue({ uploadFolder: '/tmp/uploads', database: '/tmp/uploads/.dropfiles-data.sqlite', storageLocations: [{ key: 'uploadFolder', label: 'Files and folders', path: '/tmp/uploads' }, { key: 'database', label: 'SQLite database (links, metadata, app state)', path: '/tmp/uploads/.dropfiles-data.sqlite' }] }),
     state: vi.fn<DropfilesApi['state']>().mockResolvedValue({}),
+    shareState: vi.fn<DropfilesApi['shareState']>().mockImplementation(async key => ({ key, enabled: false })),
+    setShare: vi.fn<DropfilesApi['setShare']>().mockImplementation(async (key, enabled) => ({ key, enabled })),
     saveState: vi.fn<DropfilesApi['saveState']>().mockImplementation(async state => state),
     links: vi.fn<DropfilesApi['links']>().mockResolvedValue([]),
     saveLink: vi.fn<DropfilesApi['saveLink']>().mockImplementation(async url => ({ url, title: url })),
@@ -251,5 +253,27 @@ describe('Dropfiles', () => {
     await openPage();
     expect(element('#folder-label').textContent?.trim()).toBe('Unavailable');
     expect(element('#message').textContent).toContain('Couldn’t load the root folder');
+  });
+
+  it('opens a share popup, enables public sharing, and can disable it again', async () => {
+    await openPage();
+    const dialog = element<HTMLDialogElement>('dialog.share-dialog');
+    Object.defineProperty(dialog, 'showModal', { value: vi.fn() });
+    const key = '/share/image?name=beach+photo.png';
+    await app.openShare(key, dialog);
+    fixture.detectChanges();
+    expect(dialog.showModal).toHaveBeenCalledOnce();
+    expect(app.shareEnabled()).toBe(false);
+    expect(element('.share-warning').textContent).toContain('anyone with the link');
+    expect(element<HTMLButtonElement>('.share-dialog .button-primary').textContent).toContain('Enable shared link');
+    await app.setShare(true);
+    fixture.detectChanges();
+    expect(app.shareEnabled()).toBe(true);
+    expect(element<HTMLInputElement>('.share-link-row input').value).toContain(key);
+    expect(element<HTMLButtonElement>('.share-link-row .button-primary').textContent).toContain('Copy link');
+    await app.setShare(false);
+    fixture.detectChanges();
+    expect(app.shareEnabled()).toBe(false);
+    expect(element<HTMLButtonElement>('.share-dialog .button-primary').textContent).toContain('Enable shared link');
   });
 });
