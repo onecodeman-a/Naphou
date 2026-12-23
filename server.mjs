@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import { createReadStream, constants as fsConstants } from 'node:fs';
-import { access, link, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { access, link, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { AuthService } from './auth-service.mjs';
+import { openDatabase } from './database.mjs';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { crc32 } from 'node:zlib';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const BROWSER = path.join(ROOT, 'dist', 'naphou', 'browser');
@@ -99,6 +101,104 @@ function validUrl(value) {
   if (typeof value !== 'string' || /[\x00-\x1f]/u.test(value)) return false;
   try { const url = new URL(value); return url.protocol === 'http:' || url.protocol === 'https:'; } catch { return false; }
 }
+function dosDateTime(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  const year = Math.min(2107, Math.max(1980, date.getFullYear()));
+  const dosTime = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
+  const dosDate = ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+  return { dosTime, dosDate };
+}
+function waitForDrain(res) {
+  return new Promise(resolve => {
+    const done = () => { res.off('drain', done); res.off('close', done); resolve(); };
+    res.once('drain', done); res.once('close', done);
+  });
+}
+async function writeZipResponse(res, entries, zipName) {
+  res.writeHead(200, {
+    'Content-Type': 'application/zip',
+    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(zipName)}`,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  const zipFlags = 0x0808;
+  const central = [];
+  let offset = 0;
+  for (const entry of entries) {
+    if (res.destroyed) return;
+    const nameBytes = Buffer.from(entry.name, 'utf8');
+    const { dosTime, dosDate } = dosDateTime(entry.mtime);
+    const localOffset = offset;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(zipFlags, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(dosTime, 10);
+    local.writeUInt16LE(dosDate, 12);
+    local.writeUInt32LE(0, 14);
+    local.writeUInt32LE(0, 18);
+    local.writeUInt32LE(0, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    local.writeUInt16LE(0, 28);
+    res.write(local); res.write(nameBytes);
+    offset += 30 + nameBytes.length;
+    const stream = createReadStream(entry.file);
+    let crc = 0;
+    let size = 0;
+    try {
+      for await (const chunk of stream) {
+        if (res.destroyed) { stream.destroy(); return; }
+        crc = crc32(chunk, crc);
+        size += chunk.length;
+        if (!res.write(chunk)) await waitForDrain(res);
+        if (res.destroyed) { stream.destroy(); return; }
+      }
+    } catch (err) { stream.destroy(); throw err; }
+    const descriptor = Buffer.alloc(16);
+    descriptor.writeUInt32LE(0x08074b50, 0);
+    descriptor.writeUInt32LE(crc >>> 0, 4);
+    descriptor.writeUInt32LE(size, 8);
+    descriptor.writeUInt32LE(size, 12);
+    res.write(descriptor);
+    offset += 16 + size;
+    central.push({ nameBytes, dosTime, dosDate, crc: crc >>> 0, size, localOffset });
+  }
+  const centralStart = offset;
+  let centralSize = 0;
+  for (const entry of central) {
+    const header = Buffer.alloc(46);
+    header.writeUInt32LE(0x02014b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(20, 6);
+    header.writeUInt16LE(zipFlags, 8);
+    header.writeUInt16LE(0, 10);
+    header.writeUInt16LE(entry.dosTime, 12);
+    header.writeUInt16LE(entry.dosDate, 14);
+    header.writeUInt32LE(entry.crc, 16);
+    header.writeUInt32LE(entry.size, 20);
+    header.writeUInt32LE(entry.size, 24);
+    header.writeUInt16LE(entry.nameBytes.length, 28);
+    header.writeUInt16LE(0, 30);
+    header.writeUInt16LE(0, 32);
+    header.writeUInt16LE(0, 34);
+    header.writeUInt16LE(0, 36);
+    header.writeUInt32LE(0, 38);
+    header.writeUInt32LE(entry.localOffset, 42);
+    res.write(header); res.write(entry.nameBytes);
+    centralSize += 46 + entry.nameBytes.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(central.length, 8);
+  end.writeUInt16LE(central.length, 10);
+  end.writeUInt32LE(centralSize, 12);
+  end.writeUInt32LE(centralStart, 16);
+  end.writeUInt16LE(0, 20);
+  res.end(end);
+}
 
 const args = process.argv.slice(2);
 function option(name, fallback) { const at = args.indexOf(name); return at >= 0 && args[at + 1] ? args[at + 1] : fallback; }
@@ -109,8 +209,9 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Port m
 if (bind === '0.0.0.0' || bind === '::') throw new Error('Provide a specific IPv4 address, not 0.0.0.0.');
 await mkdir(folder, { recursive: true });
 const rootFolder = await realpath(folder);
+const db = openDatabase(rootFolder);
 const auth = new AuthService();
-await auth.initialize(rootFolder);
+await auth.initialize(db);
 try { await access(path.join(BROWSER, 'index.html')); } catch { console.error('Angular build is missing. Run npm run build first.'); process.exit(1); }
 const allowedHosts = new Set();
 const server = http.createServer(async (req, res) => {
@@ -133,12 +234,34 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === 'GET' && pathname === '/api/links') {
-      try { const links = JSON.parse(await readFile(path.join(rootFolder, '.dropfiles-links.json'), 'utf8')); json(res, 200, Array.isArray(links) ? links : []); }
-      catch (err) { if (err.code === 'ENOENT') json(res, 200, []); else error(res, 500, 'Could not read saved links.'); }
-      return;
+      json(res, 200, db.listLinks()); return;
+    }
+    if (req.method === 'GET' && pathname === '/api/state') {
+      json(res, 200, db.getState('ui') ?? {}); return;
+    }
+    if (req.method === 'PUT' && pathname === '/api/state') {
+      if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'Open Dropfiles on this server to change its state.'); req.resume(); return; }
+      let data;
+      try { data = await readJsonBody(req); } catch { error(res, 400, 'Invalid request body.'); return; }
+      const { tab, view, folder: stateFolder } = data ?? {};
+      if ((tab !== 'files' && tab !== 'links') || (view !== 'list' && view !== 'tiles') || typeof stateFolder !== 'string' || (stateFolder && !validName(stateFolder))) {
+        error(res, 400, 'Enter valid app state.'); return;
+      }
+      const state = { tab, view, folder: stateFolder };
+      db.setState('ui', state);
+      json(res, 200, state); return;
     }
     if (req.method === 'GET' && pathname === '/api/settings') {
-      json(res, 200, { uploadFolder: rootFolder, linkStorage: path.join(rootFolder, '.dropfiles-links.json') }); return;
+      json(res, 200, {
+        uploadFolder: rootFolder,
+        linkStorage: db.file,
+        metadataStorage: db.file,
+        database: db.file,
+        storageLocations: [
+          { key: 'uploadFolder', label: 'Files and folders', path: rootFolder },
+          { key: 'database', label: 'SQLite database (links, metadata, app state)', path: db.file },
+        ],
+      }); return;
     }
     if (req.method === 'GET' && pathname === '/api/folders') {
       json(res, 200, await listFolders(rootFolder)); return;
@@ -155,6 +278,7 @@ const server = http.createServer(async (req, res) => {
         } catch { /* Ignore entries removed while listing. */ }
       }
       files.sort((a,b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+      db.syncFolder(subfolder, files);
       const roots = await readdir(rootFolder, { withFileTypes: true });
       const folders = roots.filter(item => item.isDirectory() && !item.isSymbolicLink() && validName(item.name)).map(item => item.name).sort((a,b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
       json(res, 200, { folder: path.basename(rootFolder) || '/', files, images: files.filter(file => file.image), folders }); return;
@@ -170,8 +294,32 @@ const server = http.createServer(async (req, res) => {
       }
       createReadStream(file).pipe(res); return;
     }
-    if (req.method !== 'POST' || !['/api/files', '/api/group', '/api/delete', '/api/links'].includes(pathname)) { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
+    if (req.method !== 'POST' || !['/api/files', '/api/group', '/api/delete', '/api/links', '/api/download-zip'].includes(pathname)) { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
     if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'Open Dropfiles on this server to upload.'); return; }
+    if (pathname === '/api/download-zip') {
+      let data;
+      try { data = await readJsonBody(req); } catch { error(res, 400, 'Invalid request body.'); return; }
+      const { folder: relative, names } = data ?? {};
+      if (typeof relative !== 'string' || (relative && !validName(relative)) || !Array.isArray(names) || !names.length || names.some(n => !validName(n))) {
+        error(res, 400, 'Choose valid files to download.'); return;
+      }
+      try {
+        const dir = await folderPath(rootFolder, relative);
+        const entries = [];
+        let total = 0;
+        for (const fileName of new Set(names)) {
+          const file = path.join(dir, fileName);
+          if (!(await checkRegularNoLink(file))) { error(res, 404, 'File not found.'); return; }
+          const info = await stat(file);
+          total += info.size;
+          entries.push({ name: fileName, file, size: info.size, mtime: info.mtime });
+        }
+        if (entries.length > 65535 || total > 4_000_000_000) { error(res, 413, 'Selected files are too large to zip in one archive.'); return; }
+        const zipName = relative ? `${relative}.zip` : 'dropfiles.zip';
+        await writeZipResponse(res, entries, zipName);
+      } catch { error(res, 404, 'Could not open that folder.'); }
+      return;
+    }
     if (pathname === '/api/files') {
       if (!validName(name) || (subfolder && !validName(subfolder))) { error(res, 400, 'That file or folder name is not supported.'); req.resume(); return; }
       const declared = Number(req.headers['content-length']);
@@ -186,6 +334,8 @@ const server = http.createServer(async (req, res) => {
         await handle.close();
         await pipeline(req, limiter, (await import('node:fs')).createWriteStream(temp));
         const savedName = await uniqueLink(temp, dir, name);
+        db.recordFile(subfolder, savedName, bytes, IMAGE_TYPES.has(path.extname(savedName).toLowerCase()));
+        db.setMetadata('lastUpload', { name: savedName, folder: subfolder, at: new Date().toISOString() });
         json(res, 201, { name: savedName });
       } catch (err) {
         if (err.message === 'too-large') error(res, 413, 'Files must be 256 MB or smaller.');
@@ -202,7 +352,7 @@ const server = http.createServer(async (req, res) => {
         const dir = await folderPath(rootFolder, relative);
         const deleted = [], failed = [];
         for (const fileName of new Set(names)) {
-          try { const file = path.join(dir, fileName); if (!(await checkRegularNoLink(file))) throw new Error(); await unlink(file); deleted.push(fileName); }
+          try { const file = path.join(dir, fileName); if (!(await checkRegularNoLink(file))) throw new Error(); await unlink(file); db.deleteFile(relative, fileName); deleted.push(fileName); }
           catch { failed.push(fileName); }
         }
         json(res, 200, { moved: deleted, failed });
@@ -220,8 +370,11 @@ const server = http.createServer(async (req, res) => {
           try {
             const sourceFile = path.join(from, fileName);
             if (!(await checkRegularNoLink(sourceFile))) throw new Error();
+            const sourceInfo = await stat(sourceFile);
             const candidate = await uniqueLink(sourceFile, to, fileName);
             try { await unlink(sourceFile); } catch (err) { await unlink(path.join(to, candidate)).catch(() => {}); throw err; }
+            db.deleteFile(source, fileName);
+            db.recordFile(target, candidate, sourceInfo.size, IMAGE_TYPES.has(path.extname(candidate).toLowerCase()));
             moved.push(fileName);
           } catch { failed.push(fileName); }
         }
@@ -231,31 +384,24 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === '/api/links') {
       const action = data.action ?? 'add';
-      const linksFile = path.join(rootFolder, '.dropfiles-links.json');
-      let links;
-      try { links = JSON.parse(await readFile(linksFile, 'utf8')); } catch (err) { if (err.code === 'ENOENT') links = []; else throw err; }
-      if (!Array.isArray(links)) links = [];
+      const links = db.listLinks();
       if (action === 'add') {
         const urlValue = data.url;
         if (!validUrl(urlValue)) { error(res, 400, 'Enter a valid http or https URL.'); return; }
-        const linkItem = { url: urlValue, title: urlValue };
-        if (!links.some(item => item.url === urlValue)) { links.push(linkItem); await writeFile(linksFile, JSON.stringify(links)); }
+        const linkItem = db.addLink(urlValue);
         json(res, 201, linkItem); return;
       }
       if (action === 'update') {
         const { original, url: nextUrl, title } = data;
         if (!validUrl(original) || !validUrl(nextUrl) || typeof title !== 'string' || !title.trim() || title.length > 500) { error(res, 400, 'Enter valid link details.'); return; }
         if (links.some(item => item.url === nextUrl && item.url !== original)) { error(res, 409, 'That URL is already saved.'); return; }
-        const item = links.find(linkItem => linkItem.url === original);
-        if (!item) { error(res, 404, 'Link not found.'); return; }
-        item.url = nextUrl; item.title = title.trim(); await writeFile(linksFile, JSON.stringify(links)); json(res, 200, item); return;
+        if (!db.updateLink(original, nextUrl, title.trim())) { error(res, 404, 'Link not found.'); return; }
+        json(res, 200, { url: nextUrl, title: title.trim() }); return;
       }
       if (action === 'delete') {
         const urls = data.urls;
         if (!Array.isArray(urls) || !urls.length || urls.some(value => !validUrl(value))) { error(res, 400, 'Enter valid link details.'); return; }
-        const targets = new Set(urls);
-        const deleted = links.filter(item => targets.has(item.url)).map(item => item.url);
-        await writeFile(linksFile, JSON.stringify(links.filter(item => !targets.has(item.url)))); json(res, 200, { deleted }); return;
+        json(res, 200, { deleted: db.deleteLinks(urls) }); return;
       }
       error(res, 400, 'Enter valid link details.'); return;
     }
@@ -274,5 +420,13 @@ server.listen(port, bind, () => {
     allowedHosts.add(`${host}:${actualPort}`);
     if (actualPort === 80) allowedHosts.add(host);
   }
-  console.log(`Dropfiles at http://${bind}:${actualPort} · saving to ${rootFolder}`);
+  db.setMetadata('server', { bind, port: actualPort, uploadFolder: rootFolder, startedAt: new Date().toISOString() });
+  console.log(`Dropfiles at http://${bind}:${actualPort} · saving to ${rootFolder} · database ${db.file}`);
 });
+
+function shutdown() {
+  server.close(() => { try { db.close(); } catch { /* Ignore close failures. */ } process.exit(0); });
+  setTimeout(() => process.exit(0), 1000).unref();
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

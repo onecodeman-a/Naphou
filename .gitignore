@@ -4,7 +4,11 @@
 # Uploaded files, generated metadata, and shared saved links are private runtime data.
 /saved-files/
 .dropfiles-links.json
+.dropfiles-links.json.migrated
 .naphou-auth.json
+.naphou-auth.json.migrated
+.dropfiles-data.sqlite
+.dropfiles-data.sqlite-*
 
 /coverage/
 __pycache__/

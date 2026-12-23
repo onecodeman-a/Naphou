@@ -197,9 +197,12 @@
       <form method="dialog"><button class="icon-button" aria-label="Close folder structure"><svg><use href="#close"/></svg></button></form>
     </div>
     <div class="storage-details">
-      <p><strong>Files and folders:</strong> <code>{{ uploadStoragePath() }}</code></p>
-      <p><strong>Saved links:</strong> <code>{{ linkStoragePath() }}</code></p>
-      <p class="storage-note">File details such as name and size are read from the files on disk; they are not stored in a separate metadata file.</p>
+      @for (location of storageLocations(); track location.key) {
+        <p><strong>{{ location.label }}:</strong> <code>{{ location.path }}</code></p>
+      } @empty {
+        <p>Loading server storage details…</p>
+      }
+      <p class="storage-note">Links, sign-in details, file metadata, sessions, and app status are stored in the SQLite database. Files themselves remain on disk.</p>
     </div>
     <ul class="folder-tree">
       <li class="folder-tree-root"><svg><use href="#folder"/></svg> {{ folder() }}</li>

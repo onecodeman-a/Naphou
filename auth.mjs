@@ -1,5 +1,4 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { chmod, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const KEY_LENGTH = 64;
@@ -20,23 +19,4 @@ export function verifyPassword(password, record) {
     if (salt.length !== 16 || expected.length !== KEY_LENGTH) return false;
     return timingSafeEqual(scryptSync(password, salt, KEY_LENGTH), expected);
   } catch { return false; }
-}
-
-export async function writeAuthRecord(folder, record) {
-  const target = authFile(folder);
-  await writeFile(target, `${JSON.stringify(record)}\n`, { mode: 0o600 });
-  await chmod(target, 0o600);
-}
-
-export async function ensureAuthRecord(folder) {
-  try {
-    const parsed = JSON.parse(await readFile(authFile(folder), 'utf8'));
-    if (typeof parsed.salt !== 'string' || typeof parsed.hash !== 'string' || typeof parsed.mustChange !== 'boolean') throw new Error('Invalid auth file.');
-    return parsed;
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    const record = passwordRecord(DEFAULT_PASSWORD, true);
-    await writeAuthRecord(folder, record);
-    return record;
-  }
 }

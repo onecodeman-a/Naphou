@@ -2,7 +2,7 @@
   "name": "naphou",
   "version": "1.0.0",
   "private": true,
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=22.5" },
   "scripts": {
     "build": "ng build",
     "start": "node server.mjs",

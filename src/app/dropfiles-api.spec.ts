@@ -32,6 +32,17 @@ describe('DropfilesApi', () => {
     expect(await pending).toEqual({ name: file.name });
   });
 
+  it('downloads multiple files as a zip blob', async () => {
+    const pending = api.downloadZip('Trips', ['a.txt', 'b.txt']);
+    const req = http.expectOne({ method: 'POST', url: '/api/download-zip' });
+    expect(req.request.body).toEqual({ folder: 'Trips', names: ['a.txt', 'b.txt'] });
+    expect(req.request.headers.get('X-Dropfiles-Upload')).toBe('1');
+    expect(req.request.responseType).toBe('blob');
+    const blob = new Blob(['zip']);
+    req.flush(blob);
+    expect(await pending).toBe(blob);
+  });
+
   it('passes the server error to the caller', async () => {
     const pending = api.upload(new File([], 'too-large.png'));
     http.expectOne('/api/files?name=too-large.png').flush({ error: 'File is too large' }, { status: 413, statusText: 'Payload Too Large' });

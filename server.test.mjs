@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const headers = { 'X-Dropfiles-Upload': '1', 'Content-Type': 'application/json' };
@@ -54,8 +55,19 @@ test('Node backend supports the app API and serves the frontend', async t => {
   assert.deepEqual(await (await get('/api/folders')).json(), []);
   assert.equal((await get('/api/images')).status, 200);
   const settings = await (await get('/api/settings')).json();
-  assert.equal(settings.linkStorage, path.join(temp, 'data', '.dropfiles-links.json'));
+  const databaseFile = path.join(temp, 'data', '.dropfiles-data.sqlite');
+  assert.equal(settings.database, databaseFile);
+  assert.equal(settings.linkStorage, databaseFile);
   assert.equal(settings.uploadFolder, path.join(temp, 'data'));
+  assert.deepEqual(settings.storageLocations, [
+    { key: 'uploadFolder', label: 'Files and folders', path: path.join(temp, 'data') },
+    { key: 'database', label: 'SQLite database (links, metadata, app state)', path: databaseFile },
+  ]);
+  assert.deepEqual(await (await get('/api/state')).json(), {});
+  const savedState = { tab: 'links', folder: 'subfolder', view: 'tiles' };
+  assert.equal((await get('/api/state', { method: 'PUT', headers: { ...headers }, body: JSON.stringify(savedState) })).status, 200);
+  assert.deepEqual(await (await get('/api/state')).json(), savedState);
+  assert.equal((await get('/api/state', { method: 'PUT', headers: { ...headers }, body: JSON.stringify({ tab: 'bad' }) })).status, 400);
 
   assert.equal((await postJson('/api/links', { url: 'https://example.test/one' })).status, 201);
   await postJson('/api/links', { url: 'https://example.test/one' });
@@ -81,6 +93,17 @@ test('Node backend supports the app API and serves the frontend', async t => {
   const download = await get('/api/download?name=note.txt');
   assert.equal(download.headers.get('content-disposition'), "attachment; filename*=UTF-8''note.txt");
   assert.equal(await download.text(), 'hello world');
+  const zipResponse = await postJson('/api/download-zip', { folder: '', names: ['note.txt', 'pixel.png'] });
+  assert.equal(zipResponse.status, 200);
+  assert.equal(zipResponse.headers.get('content-type'), 'application/zip');
+  assert.match(zipResponse.headers.get('content-disposition'), /attachment; filename\*=UTF-8''dropfiles\.zip/);
+  const zipBuffer = Buffer.from(await zipResponse.arrayBuffer());
+  assert.equal(zipBuffer.readUInt32LE(0), 0x04034b50);
+  assert.equal(zipBuffer.readUInt32LE(zipBuffer.length - 22), 0x06054b50);
+  assert.equal(zipBuffer.readUInt16LE(zipBuffer.length - 22 + 10), 2);
+  assert.ok(zipBuffer.includes(Buffer.from('note.txt')));
+  assert.ok(zipBuffer.includes(Buffer.from('pixel.png')));
+  assert.ok(zipBuffer.includes(Buffer.from('hello world')));
   assert.equal((await postJson('/api/files', {}, false)).status, 403);
   assert.equal((await postJson('/api/group', { source: '', target: 'subfolder', names: ['note.txt'] })).status, 200);
   const folders = await (await get('/api/folders')).json();
@@ -91,9 +114,58 @@ test('Node backend supports the app API and serves the frontend', async t => {
   const deletedLinks = await postJson('/api/links', { action: 'delete', urls: ['https://example.test/two'] });
   assert.deepEqual(await deletedLinks.json(), { deleted: ['https://example.test/two'] });
   assert.equal((await (await get('/api/links')).json()).length, 0);
+  const inspection = new DatabaseSync(databaseFile);
+  assert.deepEqual(
+    inspection.prepare('SELECT folder, name FROM files ORDER BY folder, name').all().map(row => ({ ...row })),
+    [{ folder: '', name: 'pixel.png' }, { folder: 'subfolder', name: 'note.txt' }],
+  );
+  assert.equal(inspection.prepare('SELECT COUNT(*) AS count FROM links').get().count, 0);
+  assert.equal(inspection.prepare('SELECT COUNT(*) AS count FROM sessions').get().count, 1);
+  inspection.close();
   const badHost = await new Promise((resolve, reject) => {
     const request = http.request({ host: '127.0.0.1', port: Number(new URL(base).port), path: '/', headers: { Host: 'evil.example' } }, response => { response.resume(); resolve(response); });
     request.on('error', reject); request.end();
   });
   assert.equal(badHost.statusCode, 403);
+});
+
+test('persists sessions, links, and app state in SQLite across restarts', async t => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'dropfiles-restart-'));
+  const dataFolder = path.join(temp, 'data');
+  const children = [];
+  t.after(async () => {
+    for (const child of children) child.kill('SIGTERM');
+    await Promise.all(children.map(child => Promise.race([once(child, 'exit'), new Promise(resolve => setTimeout(resolve, 1000))])));
+    await rm(temp, { recursive: true, force: true });
+  });
+  const start = async () => {
+    const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--bind', '127.0.0.1', '--port', '0', '--folder', dataFolder], { cwd: ROOT });
+    children.push(child);
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk.toString(); });
+    child.stderr.on('data', chunk => { output += chunk.toString(); });
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const match = output.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+      if (match) return `http://127.0.0.1:${match[1]}`;
+      if (child.exitCode !== null) throw new Error(`Backend exited: ${output}`);
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    throw new Error(`Backend did not start: ${output}`);
+  };
+  let base = await start();
+  let cookie = '';
+  const call = (route, init = {}) => fetch(base + route, { ...init, headers: { ...(init.headers ?? {}), ...(cookie ? { Cookie: cookie } : {}) } });
+  const login = await call('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'naphou' }) });
+  assert.equal(login.status, 200);
+  cookie = login.headers.get('set-cookie').split(';')[0];
+  assert.equal((await call('/api/auth/change-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'another-secure-password' }) })).status, 200);
+  const state = { tab: 'links', folder: '', view: 'tiles' };
+  assert.equal((await call('/api/state', { method: 'PUT', headers, body: JSON.stringify(state) })).status, 200);
+  assert.equal((await call('/api/links', { method: 'POST', headers, body: JSON.stringify({ url: 'https://example.test/persisted' }) })).status, 201);
+  children[0].kill('SIGTERM');
+  await once(children[0], 'exit');
+
+  base = await start();
+  assert.deepEqual(await (await call('/api/state')).json(), state);
+  assert.deepEqual(await (await call('/api/links')).json(), [{ url: 'https://example.test/persisted', title: 'https://example.test/persisted' }]);
 });

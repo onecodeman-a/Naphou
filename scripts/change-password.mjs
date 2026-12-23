@@ -2,7 +2,8 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { passwordRecord, writeAuthRecord } from '../auth.mjs';
+import { passwordRecord } from '../auth.mjs';
+import { openDatabase } from '../database.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
@@ -37,5 +38,8 @@ const password = await readSecret('New password (minimum 12 characters): ');
 const confirmation = await readSecret('Confirm new password: ');
 if (password.length < 12 || password.length > 1024) throw new Error('Password must be 12–1024 characters long.');
 if (password !== confirmation) throw new Error('Passwords do not match.');
-await writeAuthRecord(folder, passwordRecord(password, false));
-console.log(`Password updated for admin. Auth file: ${path.join(folder, '.naphou-auth.json')}`);
+const db = openDatabase(folder);
+db.writeAuthRecord(passwordRecord(password, false));
+const databaseFile = db.file;
+db.close();
+console.log(`Password updated for admin. Database: ${databaseFile}`);

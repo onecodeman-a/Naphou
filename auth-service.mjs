@@ -1,17 +1,19 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { DEFAULT_USERNAME, ensureAuthRecord, passwordRecord, verifyPassword, writeAuthRecord } from './auth.mjs';
+import { DEFAULT_USERNAME, passwordRecord, verifyPassword } from './auth.mjs';
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const MIN_PASSWORD_LENGTH = 12;
 const cookieName = 'naphou_session';
 
 export class AuthService {
-  #folder;
+  #db;
   #record;
-  #sessions = new Map();
   #failures = new Map();
 
-  async initialize(folder) { this.#folder = folder; this.#record = await ensureAuthRecord(folder); }
+  async initialize(db) {
+    this.#db = db;
+    this.#record = db.ensureAuthRecord();
+  }
 
   #session(req) {
     const cookies = Object.fromEntries((req.headers.cookie ?? '').split(';').map(part => {
@@ -19,8 +21,8 @@ export class AuthService {
     }));
     const token = cookies[cookieName];
     if (!token) return null;
-    const session = this.#sessions.get(token);
-    if (!session || session.expiresAt < Date.now()) { this.#sessions.delete(token); return null; }
+    const session = this.#db.getSession(token);
+    if (!session) return null;
     return { token, session };
   }
 
@@ -49,13 +51,13 @@ export class AuthService {
       }
       this.#failures.delete(ip);
       const token = randomBytes(32).toString('base64url');
-      this.#sessions.set(token, { expiresAt: Date.now() + SESSION_TTL_MS });
+      this.#db.createSession(token, Date.now() + SESSION_TTL_MS);
       res.setHeader('Set-Cookie', `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}${req.socket.encrypted ? '; Secure' : ''}`);
       json(res, 200, { mustChangePassword: this.#record.mustChange }); return true;
     }
     if (req.method === 'POST' && pathname === '/api/auth/logout') {
       const active = this.#session(req);
-      if (active) this.#sessions.delete(active.token);
+      if (active) this.#db.deleteSession(active.token);
       res.setHeader('Set-Cookie', `${cookieName}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${req.socket.encrypted ? '; Secure' : ''}`);
       json(res, 200, { ok: true }); return true;
     }
@@ -67,7 +69,7 @@ export class AuthService {
         error(res, 400, `Choose a password with at least ${MIN_PASSWORD_LENGTH} characters.`); return true;
       }
       this.#record = passwordRecord(body.password, false);
-      await writeAuthRecord(this.#folder, this.#record);
+      this.#db.writeAuthRecord(this.#record);
       json(res, 200, { ok: true, mustChangePassword: false }); return true;
     }
     return false;

@@ -5,7 +5,9 @@ import { firstValueFrom } from 'rxjs';
 export interface SavedFile { name: string; size: number; image?: boolean }
 export interface SavedLink { url: string; title: string }
 export interface FolderNode { path: string; depth: number }
-export interface ServerSettings { uploadFolder: string; linkStorage: string }
+export interface StorageLocation { key: string; label: string; path: string }
+export interface ServerSettings { uploadFolder: string; linkStorage: string; metadataStorage?: string; database?: string; storageLocations?: StorageLocation[] }
+export interface UiState { tab?: 'files' | 'links'; folder?: string; view?: 'list' | 'tiles' }
 export interface SharedFolder { folder: string; images: SavedFile[]; files?: SavedFile[]; folders?: string[] }
 export interface GroupResult { moved: string[]; failed: string[] }
 export interface UploadResult { name: string }
@@ -34,6 +36,16 @@ export class DropfilesApi {
 
   settings(): Promise<ServerSettings> {
     return firstValueFrom(this.http.get<ServerSettings>('/api/settings'));
+  }
+
+  state(): Promise<UiState> {
+    return firstValueFrom(this.http.get<UiState>('/api/state'));
+  }
+
+  async saveState(state: UiState): Promise<UiState> {
+    try {
+      return await firstValueFrom(this.http.put<UiState>('/api/state', state, { headers: uploadHeader }));
+    } catch (error) { throw serverError(error, 'Could not save app state.'); }
   }
 
   folderTree(): Promise<FolderNode[]> {
@@ -76,6 +88,12 @@ export class DropfilesApi {
   }
 
   downloadUrl(name: string, folder = ''): string { return endpoint('download', name, folder); }
+
+  async downloadZip(folder: string, names: string[]): Promise<Blob> {
+    try {
+      return await firstValueFrom(this.http.post('/api/download-zip', { folder, names }, { headers: uploadHeader, responseType: 'blob' }));
+    } catch { throw new Error('Could not download the selected files.'); }
+  }
 
   async deleteFiles(folder: string, names: string[]): Promise<GroupResult> {
     try {

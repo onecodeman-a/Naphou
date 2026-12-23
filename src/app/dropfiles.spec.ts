@@ -10,19 +10,22 @@ const notes = new File(['notes'], 'notes.txt', { type: 'text/plain' });
 
 let fixture: ComponentFixture<DropfilesComponent>;
 let app: DropfilesComponent;
-let api: { images: ReturnType<typeof vi.fn<DropfilesApi['images']>>; folderTree: ReturnType<typeof vi.fn<DropfilesApi['folderTree']>>; settings: ReturnType<typeof vi.fn<DropfilesApi['settings']>>; links: ReturnType<typeof vi.fn<DropfilesApi['links']>>; saveLink: ReturnType<typeof vi.fn<DropfilesApi['saveLink']>>; updateLink: ReturnType<typeof vi.fn<DropfilesApi['updateLink']>>; deleteLinks: ReturnType<typeof vi.fn<DropfilesApi['deleteLinks']>>; upload: ReturnType<typeof vi.fn<DropfilesApi['upload']>>; group: ReturnType<typeof vi.fn<DropfilesApi['group']>>; deleteFiles: ReturnType<typeof vi.fn<DropfilesApi['deleteFiles']>>; downloadUrl: DropfilesApi['downloadUrl'] };
+let api: { images: ReturnType<typeof vi.fn<DropfilesApi['images']>>; folderTree: ReturnType<typeof vi.fn<DropfilesApi['folderTree']>>; settings: ReturnType<typeof vi.fn<DropfilesApi['settings']>>; state: ReturnType<typeof vi.fn<DropfilesApi['state']>>; saveState: ReturnType<typeof vi.fn<DropfilesApi['saveState']>>; links: ReturnType<typeof vi.fn<DropfilesApi['links']>>; saveLink: ReturnType<typeof vi.fn<DropfilesApi['saveLink']>>; updateLink: ReturnType<typeof vi.fn<DropfilesApi['updateLink']>>; deleteLinks: ReturnType<typeof vi.fn<DropfilesApi['deleteLinks']>>; upload: ReturnType<typeof vi.fn<DropfilesApi['upload']>>; group: ReturnType<typeof vi.fn<DropfilesApi['group']>>; deleteFiles: ReturnType<typeof vi.fn<DropfilesApi['deleteFiles']>>; downloadUrl: DropfilesApi['downloadUrl']; downloadZip: ReturnType<typeof vi.fn<DropfilesApi['downloadZip']>> };
 const element = <T extends HTMLElement>(selector: string) => fixture.nativeElement.querySelector(selector) as T;
 
 beforeEach(() => {
   api = {
     images: vi.fn<DropfilesApi['images']>().mockResolvedValue({ folder: 'saved-files', images: [] }),
     folderTree: vi.fn<DropfilesApi['folderTree']>().mockResolvedValue([]),
-    settings: vi.fn<DropfilesApi['settings']>().mockResolvedValue({ uploadFolder: '/tmp/uploads', linkStorage: '/tmp/uploads/.dropfiles-links.json' }),
+    settings: vi.fn<DropfilesApi['settings']>().mockResolvedValue({ uploadFolder: '/tmp/uploads', linkStorage: '/tmp/uploads/.dropfiles-data.sqlite', database: '/tmp/uploads/.dropfiles-data.sqlite', storageLocations: [{ key: 'uploadFolder', label: 'Files and folders', path: '/tmp/uploads' }, { key: 'database', label: 'SQLite database (links, metadata, app state)', path: '/tmp/uploads/.dropfiles-data.sqlite' }] }),
+    state: vi.fn<DropfilesApi['state']>().mockResolvedValue({}),
+    saveState: vi.fn<DropfilesApi['saveState']>().mockImplementation(async state => state),
     links: vi.fn<DropfilesApi['links']>().mockResolvedValue([]),
     saveLink: vi.fn<DropfilesApi['saveLink']>().mockImplementation(async url => ({ url, title: url })),
     updateLink: vi.fn<DropfilesApi['updateLink']>().mockImplementation(async (_original, url, title) => ({ url, title })),
     deleteLinks: vi.fn<DropfilesApi['deleteLinks']>().mockImplementation(async urls => urls),
     downloadUrl: vi.fn((name, folder = '') => `/api/download?name=${encodeURIComponent(name)}${folder ? `&folder=${encodeURIComponent(folder)}` : ''}`),
+    downloadZip: vi.fn<DropfilesApi['downloadZip']>().mockResolvedValue(new Blob(['zip'])),
     deleteFiles: vi.fn<DropfilesApi['deleteFiles']>().mockImplementation(async (_folder, names) => ({ moved: names, failed: [] })), 
     upload: vi.fn<DropfilesApi['upload']>().mockImplementation(async file => ({ name: file.name })),
     group: vi.fn<DropfilesApi['group']>().mockImplementation(async (_source, _target, moved) => ({ moved, failed: [] })),
@@ -39,13 +42,13 @@ beforeEach(() => {
   app = fixture.componentInstance;
 });
 
-afterEach(() => { fixture.destroy(); localStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(() => { fixture.destroy(); vi.unstubAllGlobals(); });
 
 async function openPage() {
-  fixture.detectChanges();
-  await fixture.whenStable();
-  fixture.detectChanges();
-  await fixture.whenStable();
+  for (let round = 0; round < 4; round++) {
+    fixture.detectChanges();
+    await fixture.whenStable();
+  }
   fixture.detectChanges();
 }
 
@@ -63,7 +66,7 @@ function addThrough(selector: string, type: 'drop' | 'change', files: File[]) {
 
 describe('Dropfiles', () => {
   it('restores and saves the selected tab, folder, and file view', async () => {
-    localStorage.setItem('dropfiles-ui-state', JSON.stringify({ tab: 'links', folder: 'Trips', view: 'tiles' }));
+    api.state.mockResolvedValue({ tab: 'links', folder: 'Trips', view: 'tiles' });
     await openPage();
     expect(app.activeTab()).toBe('links');
     expect(app.currentFolder()).toBe('Trips');
@@ -71,7 +74,56 @@ describe('Dropfiles', () => {
     expect(api.images).toHaveBeenCalledWith('Trips');
     app.setTab('files');
     app.setViewMode('list');
-    expect(JSON.parse(localStorage.getItem('dropfiles-ui-state')!)).toEqual({ tab: 'files', folder: 'Trips', view: 'list' });
+    await fixture.whenStable();
+    expect(api.saveState).toHaveBeenLastCalledWith({ tab: 'files', folder: 'Trips', view: 'list' });
+  });
+
+  it('saves folder selection immediately before the folder listing finishes loading', async () => {
+    await openPage();
+    let finish = (_value: any) => {};
+    api.images.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const pending = app.openFolder('Trips');
+    expect(api.saveState).toHaveBeenLastCalledWith({ tab: 'files', folder: 'Trips', view: 'list' });
+    finish({ folder: 'saved-files', images: [], files: [], folders: ['Trips'] });
+    await pending;
+  });
+
+  it('selects the persisted folder in the open folder dropdown', async () => {
+    api.state.mockResolvedValue({ tab: 'files', folder: 'Trips', view: 'list' });
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [], folders: ['Other', 'Trips'] });
+    await openPage();
+    const select = element<HTMLSelectElement>('.folder-picker select');
+    expect(select.value).toBe('Trips');
+    expect(select.options[select.selectedIndex].textContent?.trim()).toBe('Trips');
+  });
+
+  it('shows server storage paths dynamically in the folder structure modal', async () => {
+    await openPage();
+    const dialog = element<HTMLDialogElement>('dialog.folder-dialog');
+    Object.defineProperty(dialog, 'showModal', { value: vi.fn() });
+    await app.openFolderStructure(dialog);
+    fixture.detectChanges();
+    const details = Array.from(fixture.nativeElement.querySelectorAll('.storage-details p:not(.storage-note)')) as HTMLElement[];
+    expect(details.map(row => row.querySelector('strong')?.textContent)).toEqual([
+      'Files and folders:',
+      'SQLite database (links, metadata, app state):',
+    ]);
+    expect(details.map(row => row.querySelector('code')?.textContent)).toEqual([
+      '/tmp/uploads',
+      '/tmp/uploads/.dropfiles-data.sqlite',
+    ]);
+  });
+
+  it('downloads multiple selected files as one zip archive', async () => {
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [{ name: 'a.txt', size: 1, image: false }, { name: 'b.txt', size: 2, image: false }] });
+    await openPage();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    app.selectAll(true);
+    await app.downloadSelected();
+    expect(api.downloadZip).toHaveBeenCalledWith('', ['a.txt', 'b.txt']);
+    expect(URL.createObjectURL).toHaveBeenCalled();
+    expect(click).toHaveBeenCalledOnce();
+    click.mockRestore();
   });
 
   it('shows files in pages of twenty', async () => {

@@ -6,7 +6,7 @@ Naphou is an Angular web app served by a small Node.js backend. It saves uploads
 
 ### Sign-in and password security
 
-The first launch creates the `admin` account with the temporary password `naphou`. You must change it at first sign-in; choose a password with at least 12 characters. The password is stored as a scrypt hash in `saved-files/.naphou-auth.json` (mode `0600`), not in the repository. Sessions are held in memory and expire after 12 hours. Login is rate-limited.
+The first launch creates the `admin` account with the temporary password `naphou`. You must change it at first sign-in; choose a password with at least 12 characters. The password is stored as a scrypt hash in the SQLite database `saved-files/.dropfiles-data.sqlite` (mode `0600`), not in the repository. Sessions expire after 12 hours and are stored in SQLite, so sign-in survives a server restart. Login is rate-limited.
 
 To change the password from the server terminal later, run `npm run change-password`. For a non-default upload folder, pass it after `--`:
 
@@ -18,7 +18,7 @@ This securely prompts for the new password without echoing it. Restart Naphou af
 
 ### Requirements
 
-- Node.js 20 or newer and npm
+- Node.js 22.5 or newer and npm (uses the built-in `node:sqlite` module)
 
 ### Start the server
 
@@ -61,6 +61,10 @@ npm start -- --bind YOUR_HOST_LAN_IP --port 8000 --folder /path/to/uploads
 
 The server defaults to port 8000; change it with `--port`. If you change the port, include it in the URL (unless using port 80).
 
+### Data storage
+
+The server keeps runtime metadata and app status in a SQLite database at `.dropfiles-data.sqlite` inside the configured upload folder (by default, `saved-files/`). It stores the admin credential, active sessions, saved links, indexed file metadata (name, folder, size, image flag, timestamps), and app state such as the selected tab, open folder, and list/tile view. Existing `.naphou-auth.json` and `.dropfiles-links.json` files from older versions are imported automatically on first start and renamed with a `.migrated` suffix. Uploaded files themselves remain on disk.
+
 ## Development and tests
 
 ```sh
@@ -82,14 +86,14 @@ Frontend source and unit tests are in `src/`; Node backend integration tests are
 - Download an individual saved file, or select multiple files and choose **Download selected**.
 - Select saved files and choose **Delete selected** to permanently remove them from the server after confirmation. This cannot be undone.
 - Select saved files and choose **Move files** to move them into an existing or new subfolder. **Open folder** switches the current folder and lets you upload there.
-- Use the gear button by the file view controls to open a modal showing the server's nested folder structure and storage paths. The modal shows where uploads and the `.dropfiles-links.json` file are kept. File name/size/type details are derived from the on-disk files; no separate file metadata database is used.
-- The selected tab, open folder, and list/tile view are remembered in that browser and restored after refresh. This preference is local to each browser; it does not affect other visitors.
+- Use the gear button by the file view controls to open a modal showing the server's nested folder structure and storage paths. The modal shows where uploads and the SQLite database are kept. File name/size/type metadata is indexed in SQLite when folders are listed and updated on upload, move, and delete.
+- The selected tab, open folder, and list/tile view are saved in the server's SQLite database and restored after refresh or server restart. Because the state is stored on the server, it is shared by everyone who signs in.
 
 ### Links tab
 
 - Paste an `http://` or `https://` URL and choose **Save link**. Links are shared across devices using the same server and open in a new tab.
 - Choose **Edit** on a link to change its title or URL in a modal. Choose **Delete** for one link or select multiple and use **Delete selected**. Deletions require confirmation and cannot be undone.
-- Links are stored in `.dropfiles-links.json` inside the configured upload folder (by default, `saved-files/`). They are shared by all subfolders and browser sessions.
+- Links are stored in the SQLite database inside the configured upload folder (by default, `saved-files/.dropfiles-data.sqlite`). They are shared by all subfolders and browser sessions.
 
 ## Access and privacy
 

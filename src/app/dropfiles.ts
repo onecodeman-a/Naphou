@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
-import { DropfilesApi, FolderNode, imageUrl, SavedFile, SavedLink } from './dropfiles-api';
+import { DropfilesApi, FolderNode, imageUrl, SavedFile, SavedLink, StorageLocation, UiState } from './dropfiles-api';
 import { AuthApi } from './auth-api';
 
 interface Entry {
@@ -39,8 +39,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly entries = signal<Entry[]>([]);
   readonly links = signal<SavedLink[]>([]);
   readonly folderTree = signal<FolderNode[]>([]);
-  readonly linkStoragePath = signal('Loading…');
-  readonly uploadStoragePath = signal('Loading…');
+  readonly storageLocations = signal<StorageLocation[]>([]);
   readonly activeTab = signal<'files' | 'links'>('files');
   readonly viewMode = signal<'list' | 'tiles'>('list');
   readonly filePage = signal(1);
@@ -51,7 +50,6 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     const page = Math.min(this.filePage(), max);
     return this.entries().slice((page - 1) * this.pageSize, page * this.pageSize);
   });
-  private readonly stateKey = 'dropfiles-ui-state';
   readonly linkUrl = signal('');
   readonly selectedLinks = signal(new Set<string>());
   readonly editingLink = signal<SavedLink | null>(null);
@@ -81,17 +79,19 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       const status = await this.authApi.status();
       this.authenticated.set(status.authenticated);
       this.mustChangePassword.set(status.mustChangePassword);
-      if (status.authenticated && !status.mustChangePassword) this.initializeApp();
+      if (status.authenticated && !status.mustChangePassword) void this.initializeApp();
     } catch { this.notice.set({ text: 'Could not connect to the server.', error: true }); }
   }
 
-  private initializeApp() {
+  private async initializeApp() {
     try {
-      const state = JSON.parse(localStorage.getItem(this.stateKey) ?? '{}');
+      const state = await this.api.state();
+      if (this.destroyed) return;
       if (state.tab === 'files' || state.tab === 'links') this.activeTab.set(state.tab);
       if (state.view === 'list' || state.view === 'tiles') this.viewMode.set(state.view);
       if (typeof state.folder === 'string') this.currentFolder.set(state.folder);
-    } catch { /* Ignore unavailable or malformed browser storage. */ }
+    } catch { /* Keep defaults if saved app state is unavailable. */ }
+    if (this.destroyed) return;
     void this.loadSavedImages(this.currentFolder());
     void this.loadLinks();
   }
@@ -102,7 +102,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     try {
       const status = await this.authApi.login(this.username(), this.password());
       this.authenticated.set(true); this.mustChangePassword.set(status.mustChangePassword); this.password.set('');
-      if (!status.mustChangePassword) this.initializeApp();
+      if (!status.mustChangePassword) void this.initializeApp();
       this.notice.set({ text: '', error: false });
     } catch { this.notice.set({ text: 'Could not sign in. Check your username and password.', error: true }); }
     finally { this.authBusy.set(false); }
@@ -116,7 +116,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     try {
       await this.authApi.changePassword(this.newPassword());
       this.mustChangePassword.set(false); this.newPassword.set(''); this.confirmPassword.set('');
-      this.notice.set({ text: 'Password changed.', error: false }); this.initializeApp();
+      this.notice.set({ text: 'Password changed.', error: false }); void this.initializeApp();
     } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not change password.', error: true }); }
     finally { this.authBusy.set(false); }
   }
@@ -126,9 +126,30 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     this.authenticated.set(false); this.mustChangePassword.set(false);
   }
 
-  private saveUiState() {
-    try { localStorage.setItem(this.stateKey, JSON.stringify({ tab: this.activeTab(), folder: this.currentFolder(), view: this.viewMode() })); }
-    catch { /* Storage may be unavailable or full. */ }
+  private pendingUiState: UiState | null = null;
+  private savingUiState = false;
+
+  private saveUiState(overrides: Partial<UiState> = {}) {
+    this.pendingUiState = {
+      tab: overrides.tab ?? this.activeTab(),
+      folder: overrides.folder ?? this.currentFolder(),
+      view: overrides.view ?? this.viewMode(),
+    };
+    if (!this.savingUiState) void this.flushUiState();
+  }
+
+  private async flushUiState() {
+    this.savingUiState = true;
+    try {
+      while (this.pendingUiState) {
+        const state = this.pendingUiState;
+        this.pendingUiState = null;
+        await this.api.saveState(state).catch(() => { /* Keep the UI usable if state persistence is unavailable. */ });
+      }
+    } finally {
+      this.savingUiState = false;
+      if (this.pendingUiState) void this.flushUiState();
+    }
   }
 
   setTab(tab: 'files' | 'links') { this.activeTab.set(tab); this.saveUiState(); }
@@ -140,8 +161,10 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     try {
       const [tree, settings] = await Promise.all([this.api.folderTree(), this.api.settings()]);
       this.folderTree.set(tree);
-      this.linkStoragePath.set(settings.linkStorage);
-      this.uploadStoragePath.set(settings.uploadFolder);
+      this.storageLocations.set(settings.storageLocations ?? [
+        { key: 'uploadFolder', label: 'Files and folders', path: settings.uploadFolder },
+        { key: 'database', label: 'SQLite database (links, metadata, app state)', path: settings.database ?? settings.linkStorage },
+      ]);
     } catch { this.notice.set({ text: 'Could not load server settings.', error: true }); }
   }
 
@@ -238,8 +261,12 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   }
 
   async openFolder(destination: string, picker?: HTMLSelectElement) {
-    if (this.busy() || this.loading()) return;
+    if (this.busy() || this.loading()) {
+      if (picker) picker.value = this.currentFolder();
+      return;
+    }
     this.notice.set({ text: '', error: false });
+    this.saveUiState({ folder: destination });
     await this.loadSavedImages(destination);
     if (picker) picker.value = this.currentFolder();
   }
@@ -288,12 +315,28 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     } finally { this.busy.set(false); }
   }
 
-  downloadSelected() {
-    for (const entry of this.selected()) {
+  async downloadSelected() {
+    const chosen = [...this.selected()];
+    if (!chosen.length) return;
+    if (chosen.length === 1) {
+      const entry = chosen[0];
       const anchor = document.createElement('a');
       anchor.href = this.api.downloadUrl(entry.savedName ?? entry.file.name, this.currentFolder());
       anchor.download = entry.savedName ?? entry.file.name;
       anchor.click();
+      return;
+    }
+    const names = chosen.map(entry => entry.savedName ?? entry.file.name);
+    try {
+      const blob = await this.api.downloadZip(this.currentFolder(), names);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = this.currentFolder() ? `${this.currentFolder()}.zip` : 'dropfiles.zip';
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      this.notice.set({ text: error instanceof Error ? error.message : 'Could not download the selected files.', error: true });
     }
   }
 
