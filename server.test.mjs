@@ -111,9 +111,10 @@ test('Node backend supports the app API and serves the frontend', async t => {
   assert.deepEqual(await (await get(`/api/share?key=${encodeURIComponent(imageShareKey)}`)).json(), { key: imageShareKey, enabled: true });
   const sharedImage = await fetch(base + imageShareKey);
   assert.equal(sharedImage.status, 200);
-  assert.equal(sharedImage.headers.get('content-type'), 'image/png');
-  assert.match(sharedImage.headers.get('content-disposition'), /^inline;/);
-  assert.deepEqual(Buffer.from(await sharedImage.arrayBuffer()), png);
+  assert.match(sharedImage.headers.get('content-type'), /^text\/html/);
+  const sharedImagePage = await sharedImage.text();
+  assert.match(sharedImagePage, /<img[^>]+data:image\/png;base64,/);
+  assert.match(sharedImagePage, /pixel\.png/);
   assert.equal((await postJson('/api/share', { key: imageShareKey, enabled: false })).status, 200);
   assert.deepEqual(await (await get(`/api/share?key=${encodeURIComponent(imageShareKey)}`)).json(), { key: imageShareKey, enabled: false });
   assert.equal((await fetch(base + imageShareKey, { redirect: 'manual' })).status, 302);

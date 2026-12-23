@@ -113,21 +113,39 @@ function allNotes(db) {
 }
 const escapeHtmlText = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] ?? char);
 function noteToHtml(markdown) {
-  return escapeHtmlText(markdown).split(/\r?\n/).map(line => {
+  const inline = value => escapeHtmlText(value)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  const blocks = [];
+  let paragraph = [], list = [], quote = [], code = [], inCode = false;
+  const flushParagraph = () => { if (paragraph.length) blocks.push(`<p>${paragraph.map(inline).join('<br>')}</p>`); paragraph = []; };
+  const flushList = () => { if (list.length) blocks.push(`<ul>${list.map(item => `<li>${inline(item)}</li>`).join('')}</ul>`); list = []; };
+  const flushQuote = () => { if (quote.length) blocks.push(`<blockquote>${quote.map(inline).join('<br>')}</blockquote>`); quote = []; };
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      flushParagraph(); flushList(); flushQuote();
+      if (inCode) { blocks.push(`<pre><code>${escapeHtmlText(code.join('\n'))}</code></pre>`); code = []; }
+      inCode = !inCode; continue;
+    }
+    if (inCode) { code.push(line); continue; }
+    if (!line.trim()) { flushParagraph(); flushList(); flushQuote(); continue; }
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
-    let content = heading ? heading[2] : line;
-    content = content
-      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-    if (heading) return `<strong>${content}</strong>`;
-    if (/^[-*]\s+/.test(content)) return `• ${content.replace(/^[-*]\s+/, '')}`;
-    return content;
-  }).join('<br>');
+    const item = /^\s*[-*+]\s+(.*)$/.exec(line);
+    const quoteLine = /^\s*>\s?(.*)$/.exec(line);
+    if (heading) { flushParagraph(); flushList(); flushQuote(); const level = heading[1].length; blocks.push(`<h${level}>${inline(heading[2])}</h${level}>`); }
+    else if (item) { flushParagraph(); flushQuote(); list.push(item[1]); }
+    else if (quoteLine) { flushParagraph(); flushList(); quote.push(quoteLine[1]); }
+    else { flushList(); flushQuote(); paragraph.push(line); }
+  }
+  if (inCode) blocks.push(`<pre><code>${escapeHtmlText(code.join('\n'))}</code></pre>`);
+  flushParagraph(); flushList(); flushQuote();
+  return blocks.join('');
 }
 function sharePage(title, body) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtmlText(title)} — Naphou</title><style>body{margin:0;background:#f4f5f7;color:#171a1f;font:16px/1.6 system-ui,sans-serif}.card{max-width:760px;margin:48px auto;padding:32px;background:#fff;border:1px solid #e1e4e8;border-radius:16px;box-shadow:0 8px 30px #0000000d}.eyebrow{margin:0 0 8px;color:#596170;font-size:13px;letter-spacing:.08em;text-transform:uppercase}h1{margin:0 0 20px;font-size:26px}.note :first-child{margin-top:0}.note{overflow-wrap:anywhere}code{background:#f4f5f7;padding:2px 5px;border-radius:4px}a{color:#2357d8}.back{margin-top:28px;font-size:14px}</style></head><body><main class="card"><p class="eyebrow">Shared from Naphou</p><h1>${escapeHtmlText(title)}</h1><div class="note">${body}</div><p class="back"><a href="/">Open Naphou</a></p></main></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtmlText(title)} — Naphou</title><style>*{box-sizing:border-box}body{margin:0;padding:clamp(16px,5vw,56px) 16px;background:#f3f5f8;color:#20242c;font:17px/1.75 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.card{max-width:780px;margin:0 auto;padding:clamp(24px,6vw,56px);background:#fff;border:1px solid #e2e6ec;border-radius:24px;box-shadow:0 16px 48px #1720330c}.eyebrow{margin:0 0 12px;color:#697386;font-size:13px;font-weight:650;letter-spacing:.12em;text-transform:uppercase}h1{margin:0 0 36px;color:#171a21;font-size:clamp(30px,5vw,42px);line-height:1.2;letter-spacing:-.035em}.note{overflow-wrap:anywhere}.note>*:first-child{margin-top:0}.note>*:last-child{margin-bottom:0}.note h1,.note h2,.note h3,.note h4,.note h5,.note h6{margin:1.6em 0 .55em;line-height:1.3;letter-spacing:-.02em}.note h1{font-size:1.75em}.note h2{font-size:1.45em}.note h3{font-size:1.2em}.note p,.note ul,.note blockquote,.note pre{margin:0 0 1.15em}.note ul{padding-left:1.5em}.note li{padding-left:.25em;margin:.3em 0}.note blockquote{padding:.2em 1em;border-left:3px solid #b8c6e6;color:#596579;background:#f7f9fc}.note code{padding:.15em .4em;border-radius:5px;background:#f0f2f6;font: .88em ui-monospace,SFMono-Regular,Consolas,monospace}.note pre{overflow:auto;padding:16px;border-radius:10px;background:#191f2a;color:#f3f5f8;line-height:1.55}.note pre code{padding:0;background:transparent;color:inherit}.note a,.back a{color:#2858c7;text-underline-offset:3px}.back{margin:36px 0 0;padding-top:20px;border-top:1px solid #edf0f4;font-size:15px}.back a{font-weight:600}@media(max-width:520px){.card{border-radius:18px}}</style></head><body><main class="card"><p class="eyebrow">Shared from Naphou</p><h1>${escapeHtmlText(title)}</h1><div class="note">${body}</div><p class="back"><a href="/">Open Naphou</a></p></main></body></html>`;
 }
 function redirectToLogin(res, pathname, search = '') {
   const next = `${pathname}${search}`;
@@ -348,7 +366,11 @@ const server = http.createServer(async (req, res) => {
       }
       const info = await stat(target.file);
       if (target.kind === 'image') {
-        res.writeHead(200, { 'Content-Type': IMAGE_TYPES.get(path.extname(target.name).toLowerCase()), 'Content-Length': info.size, 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(target.name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin', 'Content-Security-Policy': "sandbox; default-src 'none'" });
+        const contentType = IMAGE_TYPES.get(path.extname(target.name).toLowerCase());
+        const imageData = await readFile(target.file);
+        const imageSrc = `data:${contentType};base64,${imageData.toString('base64')}`;
+        const imagePage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtmlText(target.name)} — Naphou</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:24px;background:#f3f5f8;color:#20242c;font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center}.viewer{width:min(100%,1000px);text-align:center}.viewer img{display:block;max-width:100%;max-height:78vh;margin:0 auto 20px;object-fit:contain;border-radius:12px;background:white;box-shadow:0 12px 40px #17203318}.viewer p{margin:0;color:#626d7e;overflow-wrap:anywhere}.viewer a{color:#2858c7;text-underline-offset:3px}</style></head><body><main class="viewer"><img src="${imageSrc}" alt="${escapeHtmlText(target.name)}"><p>${escapeHtmlText(target.name)} · <a href="/">Open Naphou</a></p></main></body></html>`;
+        send(res, 200, imagePage, 'text/html; charset=utf-8', { 'Content-Security-Policy': "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" }); return;
       } else {
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': info.size, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(target.name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       }

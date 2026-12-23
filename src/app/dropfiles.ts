@@ -92,6 +92,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly savedEntries = computed(() => this.entries().filter(entry => entry.saved));
   readonly notice = signal({ text: '', error: false });
   readonly activePreview = signal<{ entry: Entry; title: string; url: string } | null>(null);
+  readonly sharedKeys = signal(new Set<string>());
   readonly shareKey = signal('');
   readonly shareEnabled = signal(false);
   readonly shareBusy = signal(false);
@@ -244,6 +245,16 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     return `/share/${image ? 'image' : 'file'}?${params}`;
   }
 
+  isShared(path: string) { return this.sharedKeys().has(path); }
+
+  private async refreshShared(keys: string[]) {
+    const results = await Promise.all(keys.map(async key => {
+      try { return (await this.api.shareState(key)).enabled ? key : null; }
+      catch { return null; }
+    }));
+    this.sharedKeys.set(new Set(results.filter((key): key is string => key !== null)));
+  }
+
   async openShare(path: string, dialog: HTMLDialogElement) {
     this.shareKey.set(path);
     this.shareEnabled.set(false);
@@ -255,6 +266,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       const state = await this.api.shareState(path);
       if (this.shareKey() !== path) return;
       this.shareEnabled.set(state.enabled);
+      this.sharedKeys.update(keys => { const next = new Set(keys); state.enabled ? next.add(state.key) : next.delete(state.key); return next; });
       this.shareKey.set(state.key);
       this.shareLoading.set(false);
     } catch (error) {
@@ -339,8 +351,11 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   markdown(text: string) { return markdownToHtml(text); }
 
   async loadLinks() {
-    try { this.links.set(await this.api.links()); }
-    catch { /* The file list remains usable if note storage is unavailable. */ }
+    try {
+      const links = await this.api.links();
+      this.links.set(links);
+      void this.refreshShared(links.map(item => this.itemShareUrl(item)));
+    } catch { /* The file list remains usable if note storage is unavailable. */ }
   }
 
   toggleLink(key: string, checked: boolean) {
@@ -458,6 +473,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       });
       if (changed) { this.selectAll(false); this.filePage.set(1); }
       this.setFilePage(this.filePage());
+      void this.refreshShared(this.entries().filter(entry => entry.saved).map(entry => this.fileShareUrl(entry)));
     } catch {
       if (this.destroyed || version !== this.listingVersion) return;
       if (this.folder() === 'Connecting to server…') this.folder.set('Unavailable');
