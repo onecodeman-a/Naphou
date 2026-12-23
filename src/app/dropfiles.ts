@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
 import { DropfilesApi, FolderNode, imageUrl, SavedFile, SavedLink } from './dropfiles-api';
+import { AuthApi } from './auth-api';
 
 interface Entry {
   file: SavedFile;
@@ -25,6 +26,14 @@ const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? [
 })
 export class DropfilesComponent implements OnInit, OnDestroy {
   readonly api = inject(DropfilesApi);
+  readonly authApi = inject(AuthApi);
+  readonly authenticated = signal(false);
+  readonly mustChangePassword = signal(false);
+  readonly username = signal('admin');
+  readonly password = signal('');
+  readonly newPassword = signal('');
+  readonly confirmPassword = signal('');
+  readonly authBusy = signal(false);
   private dragDepth = 0;
   private destroyed = false;
   readonly entries = signal<Entry[]>([]);
@@ -64,6 +73,19 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly saveLabel = computed(() => this.busy() ? 'Saving…' : this.pending() === 1 ? 'Save file' : `Save ${this.pending()} files`);
 
   ngOnInit() {
+    void this.checkAuth();
+  }
+
+  private async checkAuth() {
+    try {
+      const status = await this.authApi.status();
+      this.authenticated.set(status.authenticated);
+      this.mustChangePassword.set(status.mustChangePassword);
+      if (status.authenticated && !status.mustChangePassword) this.initializeApp();
+    } catch { this.notice.set({ text: 'Could not connect to the server.', error: true }); }
+  }
+
+  private initializeApp() {
     try {
       const state = JSON.parse(localStorage.getItem(this.stateKey) ?? '{}');
       if (state.tab === 'files' || state.tab === 'links') this.activeTab.set(state.tab);
@@ -72,6 +94,36 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     } catch { /* Ignore unavailable or malformed browser storage. */ }
     void this.loadSavedImages(this.currentFolder());
     void this.loadLinks();
+  }
+
+  async login() {
+    if (this.authBusy()) return;
+    this.authBusy.set(true);
+    try {
+      const status = await this.authApi.login(this.username(), this.password());
+      this.authenticated.set(true); this.mustChangePassword.set(status.mustChangePassword); this.password.set('');
+      if (!status.mustChangePassword) this.initializeApp();
+      this.notice.set({ text: '', error: false });
+    } catch { this.notice.set({ text: 'Could not sign in. Check your username and password.', error: true }); }
+    finally { this.authBusy.set(false); }
+  }
+
+  async changePassword() {
+    if (this.authBusy()) return;
+    if (this.newPassword().length < 12) { this.notice.set({ text: 'Choose a password with at least 12 characters.', error: true }); return; }
+    if (this.newPassword() !== this.confirmPassword()) { this.notice.set({ text: 'Passwords do not match.', error: true }); return; }
+    this.authBusy.set(true);
+    try {
+      await this.authApi.changePassword(this.newPassword());
+      this.mustChangePassword.set(false); this.newPassword.set(''); this.confirmPassword.set('');
+      this.notice.set({ text: 'Password changed.', error: false }); this.initializeApp();
+    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not change password.', error: true }); }
+    finally { this.authBusy.set(false); }
+  }
+
+  async logout() {
+    await this.authApi.logout().catch(() => {});
+    this.authenticated.set(false); this.mustChangePassword.set(false);
   }
 
   private saveUiState() {

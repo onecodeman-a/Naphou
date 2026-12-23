@@ -30,7 +30,8 @@ test('Node backend supports the app API and serves the frontend', async t => {
     await new Promise(resolve => setTimeout(resolve, 30));
   }
   assert.ok(base, `Backend did not start: ${output}`);
-  const get = (route, init) => fetch(base + route, init);
+  let cookie = '';
+  const get = (route, init = {}) => fetch(base + route, { ...init, headers: { ...(init.headers ?? {}), ...(cookie ? { Cookie: cookie } : {}) } });
   const postJson = (route, value, uploadHeader = true) => get(route, {
     method: 'POST', headers: uploadHeader ? headers : { 'Content-Type': 'application/json' }, body: JSON.stringify(value),
   });
@@ -38,6 +39,16 @@ test('Node backend supports the app API and serves the frontend', async t => {
   const home = await get('/');
   assert.equal(home.status, 200);
   assert.match(await home.text(), /app-dropfiles/);
+  assert.equal((await get('/api/links')).status, 401);
+  assert.deepEqual(await (await get('/api/auth/status')).json(), { authenticated: false, mustChangePassword: false });
+  assert.equal((await postJson('/api/links', { url: 'https://example.test/blocked' })).status, 401);
+  const login = await get('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'naphou' }) });
+  assert.equal(login.status, 200);
+  cookie = login.headers.get('set-cookie').split(';')[0];
+  assert.deepEqual(await login.json(), { mustChangePassword: true });
+  assert.equal((await get('/api/links')).status, 401);
+  const changed = await get('/api/auth/change-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'a-secure-test-password' }) });
+  assert.equal(changed.status, 200);
   assert.equal((await get('/api/links')).status, 200);
   assert.deepEqual(await (await get('/api/links')).json(), []);
   assert.deepEqual(await (await get('/api/folders')).json(), []);

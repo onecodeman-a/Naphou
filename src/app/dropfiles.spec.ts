@@ -2,6 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DropfilesComponent } from './dropfiles';
 import { DropfilesApi } from './dropfiles-api';
+import { AuthApi } from './auth-api';
 
 const image = { name: 'beach photo.png', size: 256 };
 const photo = new File(['photo'], image.name, { type: 'image/png' });
@@ -30,7 +31,10 @@ beforeEach(() => {
     createObjectURL: vi.fn().mockReturnValue('blob:preview'),
     revokeObjectURL: vi.fn(),
   }));
-  TestBed.configureTestingModule({ imports: [DropfilesComponent], providers: [{ provide: DropfilesApi, useValue: api }] });
+  TestBed.configureTestingModule({ imports: [DropfilesComponent], providers: [
+    { provide: DropfilesApi, useValue: api },
+    { provide: AuthApi, useValue: { status: vi.fn().mockResolvedValue({ authenticated: true, mustChangePassword: false }), login: vi.fn(), changePassword: vi.fn(), logout: vi.fn() } },
+  ] });
   fixture = TestBed.createComponent(DropfilesComponent);
   app = fixture.componentInstance;
 });
@@ -38,6 +42,8 @@ beforeEach(() => {
 afterEach(() => { fixture.destroy(); localStorage.clear(); vi.unstubAllGlobals(); });
 
 async function openPage() {
+  fixture.detectChanges();
+  await fixture.whenStable();
   fixture.detectChanges();
   await fixture.whenStable();
   fixture.detectChanges();

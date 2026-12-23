@@ -1,8 +1,20 @@
 # Naphou
 
-Naphou is an Angular web app served by a small Node.js backend. It saves uploads on the host and shows saved images to every visitor. Anyone who can reach the server can upload, view, and organize files, so use it only on a trusted local network.
+Naphou is an Angular web app served by a small Node.js backend. It saves uploads on the host and shows saved images to every visitor. Access is protected by a sign-in, but the built-in server uses HTTP, so use it only on a trusted local network unless placed behind a properly configured TLS reverse proxy.
 
 ## Run on your local network
+
+### Sign-in and password security
+
+The first launch creates the `admin` account with the temporary password `naphou`. You must change it at first sign-in; choose a password with at least 12 characters. The password is stored as a scrypt hash in `saved-files/.naphou-auth.json` (mode `0600`), not in the repository. Sessions are held in memory and expire after 12 hours. Login is rate-limited.
+
+To change the password from the server terminal later, run `npm run change-password`. For a non-default upload folder, pass it after `--`:
+
+```sh
+npm run change-password -- --folder /path/to/uploads
+```
+
+This securely prompts for the new password without echoing it. Restart Naphou after changing it with the script so the running server reloads the credential file. The app's built-in server uses HTTP; use it only on a trusted LAN or localhost. For untrusted networks, place it behind a TLS reverse proxy and prevent direct access to the app port.
 
 ### Requirements
 

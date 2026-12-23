@@ -6,6 +6,7 @@
   "scripts": {
     "build": "ng build",
     "start": "node server.mjs",
+    "change-password": "node scripts/change-password.mjs",
     "test": "ng test --watch=false && node --test server.test.mjs",
     "test:watch": "ng test --watch=true"
   },

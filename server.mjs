@@ -4,6 +4,7 @@ import { createReadStream, constants as fsConstants } from 'node:fs';
 import { access, link, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { AuthService } from './auth-service.mjs';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +22,7 @@ const IMAGE_TYPES = new Map([
 const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/index.html', ['index.html', 'text/html; charset=utf-8']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
 function validName(name) {
-  return typeof name === 'string' && name.length > 0 && name !== '.' && name !== '..' && !name.startsWith('.dropfiles-') &&
+  return typeof name === 'string' && name.length > 0 && name !== '.' && name !== '..' && name !== '.naphou-auth.json' && !name.startsWith('.dropfiles-') &&
     Buffer.byteLength(name, 'utf8') <= 255 && !/[\/\\\x00-\x1f\x7f-\x9f\uD800-\uDFFF]/u.test(name);
 }
 function send(res, status, body, kind = 'application/json; charset=utf-8', extra = {}) {
@@ -108,6 +109,8 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Port m
 if (bind === '0.0.0.0' || bind === '::') throw new Error('Provide a specific IPv4 address, not 0.0.0.0.');
 await mkdir(folder, { recursive: true });
 const rootFolder = await realpath(folder);
+const auth = new AuthService();
+await auth.initialize(rootFolder);
 try { await access(path.join(BROWSER, 'index.html')); } catch { console.error('Angular build is missing. Run npm run build first.'); process.exit(1); }
 const allowedHosts = new Set();
 const server = http.createServer(async (req, res) => {
@@ -117,6 +120,10 @@ const server = http.createServer(async (req, res) => {
   const name = url.searchParams.get('name') ?? '';
   const subfolder = url.searchParams.get('folder') ?? '';
   try {
+    if (await auth.handle(req, res, pathname, json, error)) return;
+    if (pathname.startsWith('/api/') && (!auth.authenticated(req) || (auth.mustChange(req) && pathname !== '/api/auth/change-password'))) {
+      error(res, 401, auth.authenticated(req) ? 'Change your password before continuing.' : 'Sign in to continue.'); return;
+    }
     if (req.method === 'GET' && (ASSETS.has(pathname) || /^\/[A-Za-z0-9_-]+\.(?:js|css)$/.test(pathname))) {
       const [filename, contentType] = ASSETS.get(pathname) ?? [pathname.slice(1), pathname.endsWith('.js') ? 'text/javascript' : 'text/css'];
       const target = path.join(BROWSER, filename);

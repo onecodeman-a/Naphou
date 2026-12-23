@@ -1,3 +1,8 @@
+  @if (!authenticated()) {
+    <section class="auth-screen"><form class="auth-card" (submit)="$event.preventDefault(); login()"><h1>Naphou sign in</h1><label>Username<input autocomplete="username" required [value]="username()" (input)="username.set($any($event.target).value)"></label><label>Password<input type="password" autocomplete="current-password" required [value]="password()" (input)="password.set($any($event.target).value)"></label><p class="auth-error" role="alert" [hidden]="!notice().text">{{ notice().text }}</p><button class="button button-primary" type="submit" [disabled]="authBusy()">Sign in</button></form></section>
+  } @else if (mustChangePassword()) {
+    <section class="auth-screen"><form class="auth-card" (submit)="$event.preventDefault(); changePassword()"><h1>Change your password</h1><p>Set a new password before continuing. Use at least 12 characters.</p><label>New password<input type="password" autocomplete="new-password" required minlength="12" [value]="newPassword()" (input)="newPassword.set($any($event.target).value)"></label><label>Confirm password<input type="password" autocomplete="new-password" required minlength="12" [value]="confirmPassword()" (input)="confirmPassword.set($any($event.target).value)"></label><p class="auth-error" role="alert" [hidden]="!notice().text">{{ notice().text }}</p><button class="button button-primary" type="submit" [disabled]="authBusy()">Change password</button></form></section>
+  } @else {
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
     <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
@@ -13,7 +18,7 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand"><span class="brand-icon"><svg><use href="#upload"/></svg></span>Naphou<span class="brand-dot">.</span></div>
-      <span class="privacy"><svg><use href="#lock"/></svg> Local network</span>
+      <div class="topbar-actions"><span class="privacy"><svg><use href="#lock"/></svg> Local network</span><button type="button" class="button" (click)="logout()">Log out</button></div>
     </div>
   </header>
   <main>
@@ -173,7 +178,7 @@
         </nav>
       }
     </section>
-    <footer><svg><use href="#lock"/></svg> Anyone who can reach this site can view the saved images.</footer>
+    <footer><svg><use href="#lock"/></svg> Sign-in is required to view or manage shared content.</footer>
   </main>
   <dialog #dialog id="preview" aria-labelledby="preview-title" (close)="activePreview.set(null)" (click)="onBackdrop($event, dialog)" (keydown)="onPreviewKey($event)">
     <div class="preview-header">
@@ -205,3 +210,4 @@
       }
     </ul>
   </dialog>
+  }
