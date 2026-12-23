@@ -15,19 +15,46 @@
     <symbol id="tile-view" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></symbol>
     <symbol id="gear" viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1a1.8 1.8 0 0 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3.1 1.3v.2a1.8 1.8 0 0 1-3.6 0v-.2a1.8 1.8 0 0 0-3.1-1.3l-.1.1a1.8 1.8 0 0 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-1.3-3.1h-.2a1.8 1.8 0 0 1 0-3.6h.2a1.8 1.8 0 0 0 1.3-3.1l-.1-.1a1.8 1.8 0 0 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3.1-1.3v-.2a1.8 1.8 0 0 1 3.6 0v.2a1.8 1.8 0 0 0 3.1 1.3l.1-.1a1.8 1.8 0 0 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 1.3 3.1h.2a1.8 1.8 0 0 1 0 3.6h-.2a1.8 1.8 0 0 0-1.3 3.1Z"/></symbol>
     <symbol id="share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-3.9M8.6 13.5l6.8 3.9"/></symbol>
+    <symbol id="menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></symbol>
   </svg>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand"><span class="brand-icon"><svg><use href="#upload"/></svg></span>Naphou<span class="brand-dot">.</span></div>
-      <div class="topbar-actions"><span class="privacy"><svg><use href="#lock"/></svg> Local network</span><button type="button" class="button" (click)="logout()">Log out</button></div>
+      <div class="topbar-actions"><span class="privacy"><svg><use href="#lock"/></svg> Local network</span><div class="account-menu"><button type="button" class="icon-button menu-button" aria-label="Open menu" [attr.aria-expanded]="menuOpen()" (click)="menuOpen.update(open => !open)"><svg><use href="#menu"/></svg></button>@if (menuOpen()) { <div class="menu-panel"><button type="button" (click)="setTab('settings')">Settings</button><button class="menu-logout" type="button" (click)="logout()">Log out</button></div> }</div></div>
     </div>
   </header>
-  <main>
+  <main [class.settings-page]="activeTab() === 'settings'">
     <nav class="tabs" aria-label="Content tabs">
       <button type="button" [class.active]="activeTab() === 'files'" (click)="setTab('files')">Files</button>
       <button type="button" [class.active]="activeTab() === 'links'" (click)="setTab('links')">Notes</button>
     </nav>
-    @if (activeTab() === 'files') {
+    @if (activeTab() === 'settings') {
+      <section class="settings-panel" aria-labelledby="settings-title">
+        <h1 id="settings-title">Settings</h1>
+        <p class="settings-intro">App overview and server storage locations.</p>
+        <h2>App stats</h2>
+        <div class="stats-grid">
+          <div class="stat-card"><strong>{{ entries().length }}</strong><span>Files in current folder</span></div>
+          <div class="stat-card size-stat"><strong>{{ formatBytes(entries().reduce((total, entry) => total + entry.file.size, 0)) }} <button type="button" class="size-info" aria-label="Show precise folder size" [attr.aria-expanded]="sizeTooltipOpen()" (click)="sizeTooltipOpen.update(open => !open)"><svg><use href="#info"/></svg></button></strong><span>Current folder size</span>@if (sizeTooltipOpen()) { <span class="size-tooltip" role="status">{{ entries().reduce((total, entry) => total + entry.file.size, 0).toLocaleString() }} bytes</span> }</div>
+          <div class="stat-card"><strong>{{ links().length }}</strong><span>Saved notes and links</span></div>
+          <div class="stat-card"><strong>{{ folderTree().length + 1 }}</strong><span>Folders</span></div>
+        </div>
+        <h2>Storage locations</h2>
+        <div class="storage-details">
+          @for (location of storageLocations(); track location.key) {
+            <p><strong>{{ location.label }}:</strong> <code>{{ location.path }}</code></p>
+          } @empty { <p>Loading storage locations…</p> }
+        </div>
+        <h2>Folder structure</h2>
+        <ul class="folder-tree">
+          <li class="folder-tree-root"><svg><use href="#folder"/></svg> {{ folder() }}</li>
+          @for (node of folderTree(); track node.path) {
+            <li [style.padding-left.px]="16 + node.depth * 22"><svg><use href="#folder"/></svg> {{ node.path.split('/').at(-1) }}</li>
+          } @empty { <li class="folder-tree-empty">No subfolders</li> }
+        </ul>
+      </section>
+    } @if (activeTab() !== 'settings' && activeTab() === 'files') {
     <section id="drop-zone" class="drop-zone" [class.dragging]="dragging()"
       (dragenter)="onDragEnter($event)" (dragleave)="onDragLeave()" (drop)="onDrop($event)" aria-labelledby="drop-title">
       <span class="drop-icon"><svg><use href="#upload"/></svg></span>
@@ -127,7 +154,6 @@
           <button type="button" [class.active]="viewMode() === 'list'" [attr.aria-pressed]="viewMode() === 'list'" aria-label="List view" (click)="setViewMode('list')"><svg><use href="#list-view"/></svg></button>
           <button type="button" [class.active]="viewMode() === 'tiles'" [attr.aria-pressed]="viewMode() === 'tiles'" aria-label="Tile view" (click)="setViewMode('tiles')"><svg><use href="#tile-view"/></svg></button>
         </div>
-        <button class="icon-button settings-button" type="button" aria-label="Show server folder structure" title="Folder structure" (click)="openFolderStructure(folderDialog)"><svg><use href="#gear"/></svg></button>
         <button class="button button-primary" id="save" type="button" [hidden]="!pending()" [disabled]="busy() || loading()" (click)="saveFiles()">{{ saveLabel() }}</button>
       </div>
       @if (savedEntries().length) {
@@ -235,27 +261,5 @@
       <img id="preview-image" [attr.src]="activePreview()?.url ?? null" [alt]="activePreview()?.title ?? ''">
       <button class="preview-nav" type="button" aria-label="Next image" [disabled]="!canNavigatePreview(1)" (click)="changePreview(1)">›</button>
     </div>
-  </dialog>
-  <dialog #folderDialog class="folder-dialog" aria-labelledby="folder-dialog-title" (click)="onBackdrop($event, folderDialog)">
-    <div class="preview-header">
-      <h2 id="folder-dialog-title">Server folder structure</h2>
-      <form method="dialog"><button class="icon-button" aria-label="Close folder structure"><svg><use href="#close"/></svg></button></form>
-    </div>
-    <div class="storage-details">
-      @for (location of storageLocations(); track location.key) {
-        <p><strong>{{ location.label }}:</strong> <code>{{ location.path }}</code></p>
-      } @empty {
-        <p>Loading server storage details…</p>
-      }
-      <p class="storage-note">Links, sign-in details, file metadata, sessions, and app status are stored in the SQLite database. Files themselves remain on disk.</p>
-    </div>
-    <ul class="folder-tree">
-      <li class="folder-tree-root"><svg><use href="#folder"/></svg> {{ folder() }}</li>
-      @for (node of folderTree(); track node.path) {
-        <li [style.padding-left.px]="16 + node.depth * 22"><svg><use href="#folder"/></svg> {{ node.path.split('/').at(-1) }}</li>
-      } @empty {
-        <li class="folder-tree-empty">No subfolders</li>
-      }
-    </ul>
   </dialog>
   }

@@ -99,13 +99,12 @@ describe('Dropfiles', () => {
     expect(select.options[select.selectedIndex].textContent?.trim()).toBe('Trips');
   });
 
-  it('shows server storage paths dynamically in the folder structure modal', async () => {
+  it('shows server storage paths and folder structure on the settings page', async () => {
     await openPage();
-    const dialog = element<HTMLDialogElement>('dialog.folder-dialog');
-    Object.defineProperty(dialog, 'showModal', { value: vi.fn() });
-    await app.openFolderStructure(dialog);
+    app.setTab('settings');
+    await fixture.whenStable();
     fixture.detectChanges();
-    const details = Array.from(fixture.nativeElement.querySelectorAll('.storage-details p:not(.storage-note)')) as HTMLElement[];
+    const details = Array.from(fixture.nativeElement.querySelectorAll('.settings-panel .storage-details p')) as HTMLElement[];
     expect(details.map(row => row.querySelector('strong')?.textContent)).toEqual([
       'Files and folders:',
       'SQLite database (links, metadata, app state):',

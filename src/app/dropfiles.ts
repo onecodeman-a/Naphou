@@ -40,12 +40,15 @@ export function markdownToHtml(markdown: string) {
   host: {
     '(window:dragover)': 'onWindowDragOver($event)',
     '(window:drop)': 'onWindowDrop($event)',
+    '(document:click)': 'closeSizeTooltip($event)',
   },
 })
 export class DropfilesComponent implements OnInit, OnDestroy {
   readonly api = inject(DropfilesApi);
   readonly authApi = inject(AuthApi);
   readonly authenticated = signal(false);
+  readonly menuOpen = signal(false);
+  readonly sizeTooltipOpen = signal(false);
   readonly mustChangePassword = signal(false);
   readonly username = signal('admin');
   readonly password = signal('');
@@ -59,7 +62,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly notes = this.links;
   readonly folderTree = signal<FolderNode[]>([]);
   readonly storageLocations = signal<StorageLocation[]>([]);
-  readonly activeTab = signal<'files' | 'links'>('files');
+  readonly activeTab = signal<'files' | 'links' | 'settings'>('files');
   readonly viewMode = signal<'list' | 'tiles'>('list');
   readonly filePage = signal(1);
   readonly pageSize = 20;
@@ -160,6 +163,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   }
 
   async logout() {
+    this.menuOpen.set(false);
     await this.authApi.logout().catch(() => {});
     this.authenticated.set(false); this.mustChangePassword.set(false);
   }
@@ -168,8 +172,9 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   private savingUiState = false;
 
   private saveUiState(overrides: Partial<UiState> = {}) {
+    const currentTab: UiState['tab'] = this.activeTab() === 'links' ? 'links' : 'files';
     this.pendingUiState = {
-      tab: overrides.tab ?? this.activeTab(),
+      tab: overrides.tab ?? currentTab,
       folder: overrides.folder ?? this.currentFolder(),
       view: overrides.view ?? this.viewMode(),
     };
@@ -190,21 +195,37 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     }
   }
 
-  setTab(tab: 'files' | 'links') { this.activeTab.set(tab); this.saveUiState(); }
-  setViewMode(view: 'list' | 'tiles') { this.viewMode.set(view); this.saveUiState(); }
-  setFilePage(page: number) { this.filePage.set(Math.max(1, Math.min(this.pageCount(), page))); }
+  formatBytes(bytes: number) {
+    if (bytes < 1000) return `${bytes} B`;
+    const units = ['kB', 'MB', 'GB', 'TB'];
+    const exponent = Math.min(Math.floor(Math.log10(bytes) / 3), units.length);
+    return `${(bytes / (1000 ** exponent)).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${units[exponent - 1]}`;
+  }
 
-  async openFolderStructure(dialog: HTMLDialogElement) {
-    dialog.showModal();
+  closeSizeTooltip(event: Event) {
+    if (!(event.target as HTMLElement | null)?.closest('.size-stat')) this.sizeTooltipOpen.set(false);
+  }
+
+  setTab(tab: 'files' | 'links' | 'settings') {
+    this.activeTab.set(tab);
+    this.menuOpen.set(false);
+    if (tab === 'settings') void this.openSettings();
+    else this.saveUiState();
+  }
+
+  async openSettings() {
     try {
-      const [tree, settings] = await Promise.all([this.api.folderTree(), this.api.settings()]);
+      const [tree, settings, links] = await Promise.all([this.api.folderTree(), this.api.settings(), this.api.links()]);
       this.folderTree.set(tree);
       this.storageLocations.set(settings.storageLocations ?? [
         { key: 'uploadFolder', label: 'Files and folders', path: settings.uploadFolder },
         { key: 'database', label: 'SQLite database (links, metadata, app state)', path: settings.database },
       ]);
-    } catch { this.notice.set({ text: 'Could not load server settings.', error: true }); }
+      this.links.set(links);
+    } catch { this.notice.set({ text: 'Could not load app settings.', error: true }); }
   }
+  setViewMode(view: 'list' | 'tiles') { this.viewMode.set(view); this.saveUiState(); }
+  setFilePage(page: number) { this.filePage.set(Math.max(1, Math.min(this.pageCount(), page))); }
 
   isLink(item: SavedItem): item is SavedLink { return isLinkNote(item); }
 
