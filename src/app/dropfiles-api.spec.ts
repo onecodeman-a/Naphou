@@ -1,0 +1,40 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { TestBed } from '@angular/core/testing';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DropfilesApi } from './dropfiles-api';
+
+let api: DropfilesApi;
+let http: HttpTestingController;
+beforeEach(() => {
+  TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+  api = TestBed.inject(DropfilesApi);
+  http = TestBed.inject(HttpTestingController);
+});
+afterEach(() => http.verify());
+
+describe('DropfilesApi', () => {
+  it('reads the folder name and saved images from the host', async () => {
+    const data = { folder: 'Photos', images: [{ name: 'sky.png', size: 23 }] };
+    const result = api.images();
+    http.expectOne({ method: 'GET', url: '/api/images' }).flush(data);
+    expect(await result).toEqual(data);
+  });
+
+  it('uploads the raw file with its encoded name and the required header', async () => {
+    const file = new File(['data'], 'a & b.txt');
+    const pending = api.upload(file);
+    const req = http.expectOne({ method: 'POST', url: '/api/files?name=a+%26+b.txt' });
+    expect(req.request.body).toBe(file);
+    expect(req.request.headers.get('X-Dropfiles-Upload')).toBe('1');
+    expect(req.request.headers.get('Content-Type')).toBe('application/octet-stream');
+    req.flush({ name: file.name });
+    expect(await pending).toEqual({ name: file.name });
+  });
+
+  it('passes the server error to the caller', async () => {
+    const pending = api.upload(new File([], 'too-large.png'));
+    http.expectOne('/api/files?name=too-large.png').flush({ error: 'File is too large' }, { status: 413, statusText: 'Payload Too Large' });
+    await expect(pending).rejects.toThrow('File is too large');
+  });
+});

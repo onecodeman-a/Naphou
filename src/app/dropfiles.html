@@ -1,0 +1,207 @@
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="files" viewBox="0 0 24 24"><path d="M8 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3m4-17h5l4 4v12a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM17 3v5h4"/></symbol>
+    <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4m-9 5h6m-6 4h6"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="list-view" viewBox="0 0 24 24"><path d="M9 5h11M9 12h11M9 19h11"/><circle cx="4" cy="5" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="19" r="1"/></symbol>
+    <symbol id="tile-view" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></symbol>
+    <symbol id="gear" viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1a1.8 1.8 0 0 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3.1 1.3v.2a1.8 1.8 0 0 1-3.6 0v-.2a1.8 1.8 0 0 0-3.1-1.3l-.1.1a1.8 1.8 0 0 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-1.3-3.1h-.2a1.8 1.8 0 0 1 0-3.6h.2a1.8 1.8 0 0 0 1.3-3.1l-.1-.1a1.8 1.8 0 0 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3.1-1.3v-.2a1.8 1.8 0 0 1 3.6 0v.2a1.8 1.8 0 0 0 3.1 1.3l.1-.1a1.8 1.8 0 0 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 1.3 3.1h.2a1.8 1.8 0 0 1 0 3.6h-.2a1.8 1.8 0 0 0-1.3 3.1Z"/></symbol>
+  </svg>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="brand-icon"><svg><use href="#upload"/></svg></span>Naphou<span class="brand-dot">.</span></div>
+      <span class="privacy"><svg><use href="#lock"/></svg> Local network</span>
+    </div>
+  </header>
+  <main>
+    <nav class="tabs" aria-label="Content tabs">
+      <button type="button" [class.active]="activeTab() === 'files'" (click)="setTab('files')">Files</button>
+      <button type="button" [class.active]="activeTab() === 'links'" (click)="setTab('links')">Links</button>
+    </nav>
+    @if (activeTab() === 'files') {
+    <section id="drop-zone" class="drop-zone" [class.dragging]="dragging()"
+      (dragenter)="onDragEnter($event)" (dragleave)="onDragLeave()" (drop)="onDrop($event)" aria-labelledby="drop-title">
+      <span class="drop-icon"><svg><use href="#upload"/></svg></span>
+      <h2 id="drop-title">Drag &amp; drop files here</h2>
+      <p>Any file type, one or many.</p>
+      <button #browse id="browse" [disabled]="busy()" (click)="fileInput.click()" class="button button-primary" type="button">Browse files</button>
+      <input #fileInput id="file-input" [disabled]="busy()" (change)="onInput(fileInput)" type="file" multiple hidden>
+    </section>
+    }
+    <section class="destination" aria-labelledby="links-title" [hidden]="activeTab() !== 'links'">
+      <span class="tile"><svg><use href="#file"/></svg></span>
+      <div class="destination-copy">
+        <h2 id="links-title">Save a link</h2>
+        <p>Paste a web address to keep it available on every device.</p>
+        <form (submit)="$event.preventDefault(); saveLink()" class="link-form">
+          <textarea rows="2" aria-label="Web address" placeholder="https://example.com" required
+            [value]="linkUrl()" (input)="linkUrl.set($any($event.target).value)"></textarea>
+          <button class="button button-primary" type="submit" [disabled]="!linkUrl().trim()">Save link</button>
+        </form>
+        @if (links().length) {
+          <div class="link-actions">
+            <label><input #allLinks type="checkbox" [checked]="selectedLinks().size === links().length"
+              [indeterminate]="selectedLinks().size > 0 && selectedLinks().size < links().length"
+              (change)="selectAllLinks(allLinks.checked)"> Select all links</label>
+            @if (selectedLinks().size) {
+              <button class="button danger" type="button" (click)="deleteLinks([...selectedLinks()])">Delete {{ selectedLinks().size }} selected</button>
+            }
+          </div>
+          <ul class="saved-links">
+            @for (link of links(); track link.url) {
+              <li>
+                <input type="checkbox" [attr.aria-label]="'Select ' + link.title" [checked]="selectedLinks().has(link.url)" (change)="toggleLink(link.url, $any($event.target).checked)">
+                <a [href]="link.url" target="_blank" rel="noopener noreferrer">{{ link.title }}</a>
+                <button class="button link-action" type="button" (click)="openLinkEditor(link); editor.showModal()">Edit</button>
+                <button class="button danger link-action" type="button" (click)="deleteLinks([link.url])">Delete</button>
+              </li>
+            }
+          </ul>
+        }
+        <dialog #editor class="link-editor" (close)="editingLink.set(null)" (click)="onBackdrop($event, editor)">
+          <form (submit)="$event.preventDefault(); saveLinkEdit(editor)">
+            <h2>Edit link</h2>
+            <label>Title <input type="text" required maxlength="500" [value]="editTitle()" (input)="editTitle.set($any($event.target).value)"></label>
+            <label>URL <textarea rows="3" required [value]="editUrl()" (input)="editUrl.set($any($event.target).value)"></textarea></label>
+            <div class="editor-actions">
+              <button class="button" type="button" (click)="editor.close()">Cancel</button>
+              <button class="button button-primary" type="submit">Save changes</button>
+            </div>
+          </form>
+        </dialog>
+      </div>
+    </section>
+    @if (activeTab() === 'files') {
+    <section class="destination" aria-labelledby="destination-title">
+      <span class="tile"><svg><use href="#folder"/></svg></span>
+      <div class="destination-copy">
+        <h2 id="destination-title">Shared folder</h2>
+        <p id="folder-label">{{ folder() }}{{ currentFolder() ? ' / ' + currentFolder() : '' }}</p>
+      </div>
+      @if (subfolders().length) {
+        <label class="folder-picker">Open folder
+          <select #folderPicker aria-label="Open folder" [disabled]="busy() || loading()"
+            (change)="openFolder(folderPicker.value, folderPicker)">
+            <option value="" [selected]="!currentFolder()">Shared folder (root)</option>
+            @for (name of subfolders(); track name) {
+              <option [value]="name" [selected]="name === currentFolder()">{{ name }}</option>
+            }
+          </select>
+        </label>
+      }
+    </section>
+    }
+    <p id="message" role="status" [hidden]="!notice().text" [class.error]="notice().error">{{ notice().text }}</p>
+    <section class="queue" aria-labelledby="queue-title" [hidden]="activeTab() !== 'files'">
+      <div class="queue-header">
+        <h2 id="queue-title">Files <span id="count">{{ entries().length }}</span></h2>
+        <div class="view-switch" role="group" aria-label="File view">
+          <button type="button" [class.active]="viewMode() === 'list'" [attr.aria-pressed]="viewMode() === 'list'" aria-label="List view" (click)="setViewMode('list')"><svg><use href="#list-view"/></svg></button>
+          <button type="button" [class.active]="viewMode() === 'tiles'" [attr.aria-pressed]="viewMode() === 'tiles'" aria-label="Tile view" (click)="setViewMode('tiles')"><svg><use href="#tile-view"/></svg></button>
+        </div>
+        <button class="icon-button settings-button" type="button" aria-label="Show server folder structure" title="Folder structure" (click)="openFolderStructure(folderDialog)"><svg><use href="#gear"/></svg></button>
+        <button class="button button-primary" id="save" type="button" [hidden]="!pending()" [disabled]="busy() || loading()" (click)="saveFiles()">{{ saveLabel() }}</button>
+      </div>
+      @if (savedEntries().length) {
+        <div class="group-bar">
+          <label><input #all type="checkbox" [disabled]="busy() || loading()"
+            [checked]="selected().size === savedEntries().length" [indeterminate]="selected().size > 0 && selected().size < savedEntries().length"
+            (change)="selectAll(all.checked)"> Select all saved files</label>
+          @if (selected().size) {
+            <button class="button" type="button" [disabled]="busy() || loading()" (click)="downloadSelected()">Download selected</button>
+            <button class="button danger" type="button" [disabled]="busy() || loading()" (click)="deleteSelected()">Delete selected</button>
+            <form class="move-form" (submit)="$event.preventDefault(); submitMove(moveTo.value, newName.value)">
+              <label>Move {{ selected().size }} selected
+                <select #moveTo (change)="moveTarget.set(moveTo.value)" [disabled]="busy() || loading()">
+                  <option value="new">New subfolder</option>
+                  @if (currentFolder()) { <option value=":">Shared folder (root)</option> }
+                  @for (name of subfolders(); track name) {
+                    @if (name !== currentFolder()) { <option [value]="':' + name">{{ name }}</option> }
+                  }
+                </select>
+              </label>
+              <input #newName type="text" aria-label="New subfolder name" placeholder="Subfolder name" maxlength="255"
+                [hidden]="moveTarget() !== 'new'" [required]="moveTarget() === 'new'" [disabled]="busy() || loading() || moveTarget() !== 'new'">
+              <button type="submit" class="button button-primary" [disabled]="busy() || loading()">Move files</button>
+            </form>
+          }
+        </div>
+      }
+      <div id="empty" class="empty" [hidden]="entries().length > 0">
+        <svg><use href="#files"/></svg>
+        <p>No files added yet</p>
+        <small>Files you drop will show up here.</small>
+      </div>
+      <ul id="file-list" [class.tiles]="viewMode() === 'tiles'" [hidden]="!entries().length">
+        @for (entry of visibleEntries(); track entry) {
+          <li class="file-row">
+            @if (entry.saved) {
+              <input #selectedFile type="checkbox" [disabled]="busy() || loading()"
+                [attr.aria-label]="'Select ' + (entry.savedName ?? entry.file.name)" [checked]="selected().has(entry)"
+                (change)="select(entry, selectedFile.checked)">
+            }
+            <span class="tile file-icon" [hidden]="entry.imageState === 'ready'"><svg><use href="#file"/></svg></span>
+            @if (entry.previewUrl) {
+              <button type="button" class="thumbnail" [hidden]="entry.imageState === 'error'"
+                [attr.aria-label]="'Preview ' + (entry.savedName ?? entry.file.name)" (click)="openPreview(entry, dialog)">
+                <img [src]="entry.previewUrl" alt="" loading="lazy" (load)="imageStatus(entry, 'ready')" (error)="imageStatus(entry, 'error')">
+              </button>
+            }
+            <div class="file-copy">
+              <p class="file-name" [title]="entry.file.name">{{ entry.file.name }}</p>
+              <p class="file-meta">{{ fileMeta(entry) }}</p>
+            </div>
+            @if (entry.saved) {
+              <a class="button download-one" [href]="api.downloadUrl(entry.savedName ?? entry.file.name, currentFolder())" [attr.download]="entry.savedName ?? entry.file.name">Download</a>
+              <span class="saved"><svg><use href="#check"/></svg> Saved</span>
+            }
+            @if (entry.upload) {
+              <button type="button" class="icon-button remove" [disabled]="busy()"
+                [attr.aria-label]="'Remove ' + entry.file.name + ' from the list'" (click)="remove(entry)"><svg><use href="#close"/></svg></button>
+            }
+          </li>
+        }
+      </ul>
+      @if (pageCount() > 1) {
+        <nav class="pagination" aria-label="File pages">
+          <button class="button" type="button" [disabled]="filePage() <= 1" (click)="setFilePage(filePage() - 1)">Previous</button>
+          <span>Page {{ filePage() }} of {{ pageCount() }}</span>
+          <button class="button" type="button" [disabled]="filePage() >= pageCount()" (click)="setFilePage(filePage() + 1)">Next</button>
+        </nav>
+      }
+    </section>
+    <footer><svg><use href="#lock"/></svg> Anyone who can reach this site can view the saved images.</footer>
+  </main>
+  <dialog #dialog id="preview" aria-labelledby="preview-title" (close)="activePreview.set(null)" (click)="onBackdrop($event, dialog)" (keydown)="onPreviewKey($event)">
+    <div class="preview-header">
+      <h2 id="preview-title">{{ activePreview()?.title }}</h2>
+      <form method="dialog"><button class="icon-button" aria-label="Close preview" autofocus><svg><use href="#close"/></svg></button></form>
+    </div>
+    <div class="preview-body">
+      <button class="preview-nav" type="button" aria-label="Previous image" [disabled]="!canNavigatePreview(-1)" (click)="changePreview(-1)">‹</button>
+      <img id="preview-image" [attr.src]="activePreview()?.url ?? null" [alt]="activePreview()?.title ?? ''">
+      <button class="preview-nav" type="button" aria-label="Next image" [disabled]="!canNavigatePreview(1)" (click)="changePreview(1)">›</button>
+    </div>
+  </dialog>
+  <dialog #folderDialog class="folder-dialog" aria-labelledby="folder-dialog-title" (click)="onBackdrop($event, folderDialog)">
+    <div class="preview-header">
+      <h2 id="folder-dialog-title">Server folder structure</h2>
+      <form method="dialog"><button class="icon-button" aria-label="Close folder structure"><svg><use href="#close"/></svg></button></form>
+    </div>
+    <div class="storage-details">
+      <p><strong>Files and folders:</strong> <code>{{ uploadStoragePath() }}</code></p>
+      <p><strong>Saved links:</strong> <code>{{ linkStoragePath() }}</code></p>
+      <p class="storage-note">File details such as name and size are read from the files on disk; they are not stored in a separate metadata file.</p>
+    </div>
+    <ul class="folder-tree">
+      <li class="folder-tree-root"><svg><use href="#folder"/></svg> {{ folder() }}</li>
+      @for (node of folderTree(); track node.path) {
+        <li [style.padding-left.px]="16 + node.depth * 22"><svg><use href="#folder"/></svg> {{ node.path.split('/').at(-1) }}</li>
+      } @empty {
+        <li class="folder-tree-empty">No subfolders</li>
+      }
+    </ul>
+  </dialog>

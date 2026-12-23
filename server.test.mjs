@@ -1,0 +1,88 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const headers = { 'X-Dropfiles-Upload': '1', 'Content-Type': 'application/json' };
+
+test('Node backend supports the app API and serves the frontend', async t => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'dropfiles-test-'));
+  const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--bind', '127.0.0.1', '--port', '0', '--folder', path.join(temp, 'data')], { cwd: ROOT });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk.toString(); });
+  child.stderr.on('data', chunk => { output += chunk.toString(); });
+  t.after(async () => {
+    child.kill('SIGTERM');
+    await Promise.race([once(child, 'exit'), new Promise(resolve => setTimeout(resolve, 1000))]);
+    await rm(temp, { recursive: true, force: true });
+  });
+  let base;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const match = output.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+    if (match) { base = `http://127.0.0.1:${match[1]}`; break; }
+    if (child.exitCode !== null) throw new Error(`Backend exited: ${output}`);
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  assert.ok(base, `Backend did not start: ${output}`);
+  const get = (route, init) => fetch(base + route, init);
+  const postJson = (route, value, uploadHeader = true) => get(route, {
+    method: 'POST', headers: uploadHeader ? headers : { 'Content-Type': 'application/json' }, body: JSON.stringify(value),
+  });
+
+  const home = await get('/');
+  assert.equal(home.status, 200);
+  assert.match(await home.text(), /app-dropfiles/);
+  assert.equal((await get('/api/links')).status, 200);
+  assert.deepEqual(await (await get('/api/links')).json(), []);
+  assert.deepEqual(await (await get('/api/folders')).json(), []);
+  assert.equal((await get('/api/images')).status, 200);
+  const settings = await (await get('/api/settings')).json();
+  assert.equal(settings.linkStorage, path.join(temp, 'data', '.dropfiles-links.json'));
+  assert.equal(settings.uploadFolder, path.join(temp, 'data'));
+
+  assert.equal((await postJson('/api/links', { url: 'https://example.test/one' })).status, 201);
+  await postJson('/api/links', { url: 'https://example.test/one' });
+  assert.equal((await (await get('/api/links')).json()).length, 1);
+  assert.equal((await postJson('/api/links', { action: 'update', original: 'https://example.test/one', url: 'https://example.test/two', title: 'Two' })).status, 200);
+  assert.deepEqual(await (await get('/api/links')).json(), [{ url: 'https://example.test/two', title: 'Two' }]);
+  assert.equal((await postJson('/api/links', { url: 'javascript:alert(1)' })).status, 400);
+
+  const upload = async (name, bytes, folder = '') => get(`/api/files?name=${encodeURIComponent(name)}${folder ? `&folder=${encodeURIComponent(folder)}` : ''}`, {
+    method: 'POST', headers: { 'X-Dropfiles-Upload': '1', 'Content-Type': 'application/octet-stream' }, body: bytes,
+  });
+  assert.deepEqual(await (await upload('note.txt', 'hello world')).json(), { name: 'note.txt' });
+  assert.deepEqual(await (await upload('note.txt', 'again')).json(), { name: 'note (1).txt' });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/8n8AAAAASUVORK5CYII=', 'base64');
+  await upload('pixel.png', png);
+  const listing = await (await get('/api/images')).json();
+  assert.equal(listing.files.length, 3);
+  assert.equal(listing.images[0].name, 'pixel.png');
+  const image = await get('/api/image?name=pixel.png');
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+  const download = await get('/api/download?name=note.txt');
+  assert.equal(download.headers.get('content-disposition'), "attachment; filename*=UTF-8''note.txt");
+  assert.equal(await download.text(), 'hello world');
+  assert.equal((await postJson('/api/files', {}, false)).status, 403);
+  assert.equal((await postJson('/api/group', { source: '', target: 'subfolder', names: ['note.txt'] })).status, 200);
+  const folders = await (await get('/api/folders')).json();
+  assert.deepEqual(folders, [{ path: 'subfolder', depth: 0 }]);
+  assert.equal((await get('/api/images?folder=subfolder')).status, 200);
+  assert.equal((await postJson('/api/delete', { folder: '', names: ['note (1).txt'] })).status, 200);
+  assert.equal((await get('/api/download?name=note+%281%29.txt')).status, 404);
+  const deletedLinks = await postJson('/api/links', { action: 'delete', urls: ['https://example.test/two'] });
+  assert.deepEqual(await deletedLinks.json(), { deleted: ['https://example.test/two'] });
+  assert.equal((await (await get('/api/links')).json()).length, 0);
+  const badHost = await new Promise((resolve, reject) => {
+    const request = http.request({ host: '127.0.0.1', port: Number(new URL(base).port), path: '/', headers: { Host: 'evil.example' } }, response => { response.resume(); resolve(response); });
+    request.on('error', reject); request.end();
+  });
+  assert.equal(badHost.statusCode, 403);
+});

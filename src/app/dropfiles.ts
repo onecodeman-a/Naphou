@@ -1,0 +1,418 @@
+import { ChangeDetectionStrategy, Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import { DropfilesApi, FolderNode, imageUrl, SavedFile, SavedLink } from './dropfiles-api';
+
+interface Entry {
+  file: SavedFile;
+  upload?: File;
+  previewUrl?: string;
+  imageState?: 'ready' | 'error';
+  saved: boolean;
+  savedName?: string;
+}
+
+const isImage = (file: File) => file.type.startsWith('image/') ||
+  (!file.type && /\.(apng|avif|bmp|gif|heic|heif|ico|jfif|jpe?g|png|svg|tiff?|webp)$/i.test(file.name));
+const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
+
+@Component({
+  selector: 'app-dropfiles',
+  templateUrl: './dropfiles.html',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '(window:dragover)': 'onWindowDragOver($event)',
+    '(window:drop)': 'onWindowDrop($event)',
+  },
+})
+export class DropfilesComponent implements OnInit, OnDestroy {
+  readonly api = inject(DropfilesApi);
+  private dragDepth = 0;
+  private destroyed = false;
+  readonly entries = signal<Entry[]>([]);
+  readonly links = signal<SavedLink[]>([]);
+  readonly folderTree = signal<FolderNode[]>([]);
+  readonly linkStoragePath = signal('Loading…');
+  readonly uploadStoragePath = signal('Loading…');
+  readonly activeTab = signal<'files' | 'links'>('files');
+  readonly viewMode = signal<'list' | 'tiles'>('list');
+  readonly filePage = signal(1);
+  readonly pageSize = 20;
+  readonly pageCount = computed(() => Math.max(1, Math.ceil(this.entries().length / this.pageSize)));
+  readonly visibleEntries = computed(() => {
+    const max = this.pageCount();
+    const page = Math.min(this.filePage(), max);
+    return this.entries().slice((page - 1) * this.pageSize, page * this.pageSize);
+  });
+  private readonly stateKey = 'dropfiles-ui-state';
+  readonly linkUrl = signal('');
+  readonly selectedLinks = signal(new Set<string>());
+  readonly editingLink = signal<SavedLink | null>(null);
+  readonly editUrl = signal('');
+  readonly editTitle = signal('');
+  readonly busy = signal(false);
+  readonly dragging = signal(false);
+  readonly folder = signal('Connecting to server…');
+  readonly currentFolder = signal('');
+  readonly subfolders = signal<string[]>([]);
+  readonly selected = signal(new Set<Entry>());
+  readonly moveTarget = signal('new');
+  readonly loading = signal(false);
+  private listingVersion = 0;
+  readonly savedEntries = computed(() => this.entries().filter(entry => entry.saved));
+  readonly notice = signal({ text: '', error: false });
+  readonly activePreview = signal<{ entry: Entry; title: string; url: string } | null>(null);
+  readonly pending = computed(() => this.entries().filter(entry => !entry.saved).length);
+  readonly saveLabel = computed(() => this.busy() ? 'Saving…' : this.pending() === 1 ? 'Save file' : `Save ${this.pending()} files`);
+
+  ngOnInit() {
+    try {
+      const state = JSON.parse(localStorage.getItem(this.stateKey) ?? '{}');
+      if (state.tab === 'files' || state.tab === 'links') this.activeTab.set(state.tab);
+      if (state.view === 'list' || state.view === 'tiles') this.viewMode.set(state.view);
+      if (typeof state.folder === 'string') this.currentFolder.set(state.folder);
+    } catch { /* Ignore unavailable or malformed browser storage. */ }
+    void this.loadSavedImages(this.currentFolder());
+    void this.loadLinks();
+  }
+
+  private saveUiState() {
+    try { localStorage.setItem(this.stateKey, JSON.stringify({ tab: this.activeTab(), folder: this.currentFolder(), view: this.viewMode() })); }
+    catch { /* Storage may be unavailable or full. */ }
+  }
+
+  setTab(tab: 'files' | 'links') { this.activeTab.set(tab); this.saveUiState(); }
+  setViewMode(view: 'list' | 'tiles') { this.viewMode.set(view); this.saveUiState(); }
+  setFilePage(page: number) { this.filePage.set(Math.max(1, Math.min(this.pageCount(), page))); }
+
+  async openFolderStructure(dialog: HTMLDialogElement) {
+    dialog.showModal();
+    try {
+      const [tree, settings] = await Promise.all([this.api.folderTree(), this.api.settings()]);
+      this.folderTree.set(tree);
+      this.linkStoragePath.set(settings.linkStorage);
+      this.uploadStoragePath.set(settings.uploadFolder);
+    } catch { this.notice.set({ text: 'Could not load server settings.', error: true }); }
+  }
+
+  async loadLinks() {
+    try { this.links.set(await this.api.links()); }
+    catch { /* The file list remains usable if link storage is unavailable. */ }
+  }
+
+  toggleLink(url: string, checked: boolean) {
+    this.selectedLinks.update(previous => { const next = new Set(previous); checked ? next.add(url) : next.delete(url); return next; });
+  }
+
+  selectAllLinks(checked: boolean) { this.selectedLinks.set(new Set(checked ? this.links().map(link => link.url) : [])); }
+
+  openLinkEditor(link: SavedLink) {
+    this.editingLink.set(link); this.editUrl.set(link.url); this.editTitle.set(link.title);
+  }
+
+  async saveLinkEdit(dialog: HTMLDialogElement) {
+    const current = this.editingLink();
+    if (!current) return;
+    try {
+      const updated = await this.api.updateLink(current.url, this.editUrl().trim(), this.editTitle().trim());
+      this.links.update(items => items.map(link => link.url === current.url ? updated : link));
+      this.selectedLinks.update(selected => { const next = new Set(selected); next.delete(current.url); return next; });
+      dialog.close();
+      this.editingLink.set(null);
+      this.notice.set({ text: 'Link updated.', error: false });
+    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not update the link.', error: true }); }
+  }
+
+  async deleteLinks(urls: string[]) {
+    if (!urls.length || !confirm(`Permanently delete ${urls.length} selected ${urls.length === 1 ? 'link' : 'links'}? This cannot be undone.`)) return;
+    try {
+      const deleted = new Set(await this.api.deleteLinks(urls));
+      this.links.update(items => items.filter(link => !deleted.has(link.url)));
+      this.selectedLinks.set(new Set());
+      this.notice.set({ text: `Deleted ${deleted.size} ${deleted.size === 1 ? 'link' : 'links'}.`, error: false });
+    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not delete links.', error: true }); }
+  }
+
+  async saveLink() {
+    const url = this.linkUrl().trim();
+    if (this.busy() || !url) return;
+    try {
+      const link = await this.api.saveLink(url);
+      this.links.update(items => [...items, link]);
+      this.linkUrl.set('');
+      this.notice.set({ text: 'Link saved for everyone using this Dropfiles server.', error: false });
+    } catch (error) {
+      this.notice.set({ text: error instanceof Error ? error.message : 'Could not save the link.', error: true });
+    }
+  }
+
+  ngOnDestroy() {
+    this.destroyed = true;
+    for (const entry of this.entries()) this.release(entry);
+  }
+
+  private release(entry: Entry) {
+    if (entry.upload && entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+  }
+
+  async loadSavedImages(destination = this.currentFolder()) {
+    const version = ++this.listingVersion;
+    this.loading.set(true);
+    try {
+      const { folder, images, files, folders } = await this.api.images(destination);
+      if (this.destroyed || version !== this.listingVersion) return;
+      const changed = destination !== this.currentFolder();
+      this.currentFolder.set(destination);
+      this.saveUiState();
+      this.folder.set(folder);
+      this.subfolders.set(folders ?? []);
+      this.entries.update(entries => {
+        if (changed) {
+          for (const entry of entries) if (entry.saved) this.release(entry);
+          entries = entries.filter(entry => !entry.saved);
+        }
+        const shown = new Set(entries.filter(entry => entry.saved).map(entry => entry.savedName ?? entry.file.name));
+        return [...entries, ...(files ?? images).filter(file => !shown.has(file.name)).map(file => ({
+          file, saved: true, previewUrl: file.image === false ? undefined : imageUrl(file.name, destination),
+        }))];
+      });
+      if (changed) { this.selectAll(false); this.filePage.set(1); }
+      this.setFilePage(this.filePage());
+    } catch {
+      if (this.destroyed || version !== this.listingVersion) return;
+      if (this.folder() === 'Connecting to server…') this.folder.set('Unavailable');
+      this.notice.set({ text: 'Couldn’t load the shared folder. Make sure the Dropfiles server is running, then refresh.', error: true });
+    } finally {
+      if (version === this.listingVersion) this.loading.set(false);
+    }
+  }
+
+  async openFolder(destination: string, picker?: HTMLSelectElement) {
+    if (this.busy() || this.loading()) return;
+    this.notice.set({ text: '', error: false });
+    await this.loadSavedImages(destination);
+    if (picker) picker.value = this.currentFolder();
+  }
+
+  submitMove(choice: string, newName: string) {
+    if (choice === 'new' && !newName.trim()) {
+      this.notice.set({ text: 'Enter a subfolder name.', error: true });
+      return;
+    }
+    const target = choice === 'new' ? newName.trim() : choice.slice(1);
+    if (target === this.currentFolder()) {
+      this.notice.set({ text: 'Choose a different folder.', error: true });
+      return;
+    }
+    return this.moveSelected(target);
+  }
+
+  select(entry: Entry, checked: boolean) {
+    this.selected.update(previous => {
+      const next = new Set(previous);
+      if (checked) next.add(entry); else next.delete(entry);
+      return next;
+    });
+    if (!this.selected().size) this.moveTarget.set('new');
+  }
+
+  selectAll(checked: boolean) {
+    this.selected.set(new Set(checked ? this.savedEntries() : []));
+    if (!this.selected().size) this.moveTarget.set('new');
+  }
+
+  async deleteSelected() {
+    const chosen = [...this.selected()];
+    if (this.busy() || this.loading() || !chosen.length || !confirm(`Permanently delete ${chosen.length} selected ${chosen.length === 1 ? 'file' : 'files'} from the server? This cannot be undone.`)) return;
+    this.busy.set(true);
+    try {
+      const names = chosen.map(entry => entry.savedName ?? entry.file.name);
+      const result = await this.api.deleteFiles(this.currentFolder(), names);
+      const deleted = new Set(result.moved);
+      this.entries.update(entries => entries.filter(entry => !entry.saved || !deleted.has(entry.savedName ?? entry.file.name)));
+      this.setFilePage(this.filePage());
+      this.selectAll(false);
+      this.notice.set({ text: result.failed.length ? `Deleted ${result.moved.length}; could not delete ${result.failed.length}.` : `Permanently deleted ${result.moved.length} ${result.moved.length === 1 ? 'file' : 'files'}.`, error: result.failed.length > 0 });
+    } catch (error) {
+      this.notice.set({ text: error instanceof Error ? error.message : 'Could not delete selected files.', error: true });
+    } finally { this.busy.set(false); }
+  }
+
+  downloadSelected() {
+    for (const entry of this.selected()) {
+      const anchor = document.createElement('a');
+      anchor.href = this.api.downloadUrl(entry.savedName ?? entry.file.name, this.currentFolder());
+      anchor.download = entry.savedName ?? entry.file.name;
+      anchor.click();
+    }
+  }
+
+  async moveSelected(target: string) {
+    if (this.busy() || this.loading() || !this.selected().size || target === this.currentFolder()) return;
+    this.busy.set(true);
+    const nameOf = (entry: Entry) => entry.savedName ?? entry.file.name;
+    try {
+      const { moved, failed } = await this.api.group(this.currentFolder(), target, [...this.selected()].map(nameOf));
+      const movedNames = new Set(moved);
+      this.entries.update(entries => entries.filter(entry => {
+        if (!entry.saved || !movedNames.has(nameOf(entry))) return true;
+        this.release(entry);
+        return false;
+      }));
+      this.setFilePage(this.filePage());
+      this.selected.update(entries => new Set([...entries].filter(entry => !movedNames.has(nameOf(entry)))));
+      if (!this.selected().size) this.moveTarget.set('new');
+      if (target && !this.subfolders().includes(target)) {
+        this.subfolders.update(folders => [...folders, target].sort((a, b) => a.localeCompare(b)));
+      }
+      const text = `Moved ${moved.length} ${moved.length === 1 ? 'file' : 'files'} to ${target || this.folder()}.`;
+      this.notice.set({ text: failed.length ? `${text} Couldn’t move ${failed.length}.` : text, error: failed.length > 0 });
+    } catch (error) {
+      this.notice.set({ text: error instanceof Error ? error.message : 'Could not move the selected files.', error: true });
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  addFiles(files: File[]) {
+    if (this.busy() || !files.length) return;
+    this.notice.set({ text: '', error: false });
+    this.entries.update(entries => [...entries, ...files.map(file => ({
+      file, upload: file, saved: false, previewUrl: isImage(file) ? URL.createObjectURL(file) : undefined,
+    }))]);
+    this.setFilePage(this.pageCount());
+  }
+
+  onInput(input: HTMLInputElement) {
+    this.addFiles(Array.from(input.files ?? []));
+    input.value = '';
+  }
+
+  remove(entry: Entry) {
+    if (this.busy() || !entry.upload) return;
+    this.entries.update(entries => entries.filter(item => item !== entry));
+    this.setFilePage(this.filePage());
+    this.release(entry);
+    this.select(entry, false);
+  }
+
+  onDragEnter(event: DragEvent) {
+    if (!hasFiles(event) || this.busy()) return;
+    event.preventDefault();
+    this.dragDepth++;
+    this.dragging.set(true);
+  }
+
+  onDragLeave() {
+    this.dragDepth = Math.max(0, this.dragDepth - 1);
+    this.dragging.set(this.dragDepth > 0);
+  }
+
+  onDrop(event: DragEvent) {
+    const transfer = event.dataTransfer;
+    if (!transfer || !hasFiles(event)) return;
+    event.preventDefault();
+    if (this.busy()) return;
+    const items = Array.from(transfer.items).filter(item => item.kind === 'file');
+    const directories = items.map(item => Boolean(item.webkitGetAsEntry?.()?.isDirectory));
+    const files = items.length
+      ? items.flatMap((item, index) => {
+          const file = !directories[index] && item.getAsFile();
+          return file ? [file] : [];
+        })
+      : Array.from(transfer.files);
+    this.addFiles(files);
+    if (directories.some(Boolean)) this.notice.set({ text: 'Add individual files rather than folders.', error: true });
+  }
+
+  onWindowDragOver(event: DragEvent) {
+    if (!event.dataTransfer || !hasFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = this.dragging() && !this.busy() ? 'copy' : 'none';
+  }
+
+  onWindowDrop(event: DragEvent) {
+    if (hasFiles(event)) event.preventDefault();
+    this.dragDepth = 0;
+    this.dragging.set(false);
+  }
+
+  imageStatus(entry: Entry, state: Entry['imageState']) {
+    entry.imageState = state;
+  }
+
+  openPreview(entry: Entry, dialog: HTMLDialogElement) {
+    if (!entry.previewUrl) return;
+    this.activePreview.set({ entry, url: entry.previewUrl, title: entry.savedName ?? entry.file.name });
+    dialog.showModal();
+  }
+
+  changePreview(direction: -1 | 1) {
+    const current = this.activePreview();
+    if (!current) return;
+    const images = this.entries().filter(entry => Boolean(entry.previewUrl));
+    const index = images.indexOf(current.entry);
+    const next = images[index + direction];
+    if (next?.previewUrl) this.activePreview.set({ entry: next, url: next.previewUrl, title: next.savedName ?? next.file.name });
+  }
+
+  canNavigatePreview(direction: -1 | 1) {
+    const current = this.activePreview();
+    if (!current) return false;
+    const images = this.entries().filter(entry => Boolean(entry.previewUrl));
+    const index = images.indexOf(current.entry);
+    return index + direction >= 0 && index + direction < images.length;
+  }
+
+  onPreviewKey(event: KeyboardEvent) {
+    if (event.key === 'ArrowLeft') { event.preventDefault(); this.changePreview(-1); }
+    if (event.key === 'ArrowRight') { event.preventDefault(); this.changePreview(1); }
+  }
+
+  onBackdrop(event: MouseEvent, dialog: HTMLDialogElement) {
+    if (event.target !== dialog) return;
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) dialog.close();
+  }
+
+  fileMeta(entry: Entry) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let value = entry.file.size;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+    const details = [`${Number(value.toFixed(1))} ${units[unit]}`];
+    if (entry.savedName && entry.savedName !== entry.file.name) details.push(`Saved as ${entry.savedName}`);
+    if (entry.imageState === 'error') details.push('Preview unavailable');
+    return details.join(' · ');
+  }
+
+  async saveFiles() {
+    if (this.busy() || this.loading() || !this.pending()) return;
+    this.busy.set(true);
+    this.notice.set({ text: '', error: false });
+    let saved = 0;
+    let failed = 0;
+    let lastError = '';
+    try {
+      for (const entry of this.entries()) {
+        if (entry.saved || !entry.upload || this.destroyed) continue;
+        try {
+          const destination = this.currentFolder();
+          const result = await (destination ? this.api.upload(entry.upload, destination) : this.api.upload(entry.upload));
+          const name = result.name;
+          entry.saved = true;
+          entry.savedName = name;
+          this.entries.update(entries => [...entries]);
+          saved++;
+        } catch (error) {
+          failed++;
+          lastError = `${entry.file.name}: ${error instanceof Error ? error.message : 'Upload failed.'}`;
+        }
+      }
+      const result = saved ? `Saved ${saved} ${saved === 1 ? 'file' : 'files'}.` : '';
+      const text = failed ? `${result} ${failed} ${failed === 1 ? 'file' : 'files'} couldn’t be saved. ${lastError}`.trim() : result;
+      this.notice.set({ text, error: failed > 0 });
+    } finally {
+      this.busy.set(false);
+      // Keep the current tab and focus after saving.
+    }
+  }
+}
