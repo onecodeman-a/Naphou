@@ -101,8 +101,16 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       const status = await this.authApi.status();
       this.authenticated.set(status.authenticated);
       this.mustChangePassword.set(status.mustChangePassword);
-      if (status.authenticated && !status.mustChangePassword) void this.initializeApp();
+      if (status.authenticated && !status.mustChangePassword && !this.followNextTarget()) void this.initializeApp();
     } catch { this.notice.set({ text: 'Could not connect to the server.', error: true }); }
+  }
+
+  private followNextTarget(): boolean {
+    const next = new URLSearchParams(window.location.search).get('next');
+    if (!next || !next.startsWith('/') || next.startsWith('//') || next.includes('\\')) return false;
+    if (next === '/' || next === `${window.location.pathname}${window.location.search}`) return false;
+    window.location.assign(next);
+    return true;
   }
 
   private async initializeApp() {
@@ -125,7 +133,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     try {
       const status = await this.authApi.login(this.username(), this.password());
       this.authenticated.set(true); this.mustChangePassword.set(status.mustChangePassword); this.password.set('');
-      if (!status.mustChangePassword) void this.initializeApp();
+      if (!status.mustChangePassword && !this.followNextTarget()) void this.initializeApp();
       this.notice.set({ text: '', error: false });
     } catch { this.notice.set({ text: 'Could not sign in. Check your username and password.', error: true }); }
     finally { this.authBusy.set(false); }
@@ -139,7 +147,8 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     try {
       await this.authApi.changePassword(this.newPassword());
       this.mustChangePassword.set(false); this.newPassword.set(''); this.confirmPassword.set('');
-      this.notice.set({ text: 'Password changed.', error: false }); void this.initializeApp();
+      this.notice.set({ text: 'Password changed.', error: false });
+      if (!this.followNextTarget()) void this.initializeApp();
     } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not change password.', error: true }); }
     finally { this.authBusy.set(false); }
   }
@@ -194,6 +203,40 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   isLink(item: SavedItem): item is SavedLink { return isLinkNote(item); }
 
   itemKey(item: SavedItem) { return isLinkNote(item) ? item.url : `note:${item.id}`; }
+
+  itemShareUrl(item: SavedItem) {
+    return isLinkNote(item) ? `/share/link?url=${encodeURIComponent(item.url)}` : `/share/note?id=${item.id}`;
+  }
+
+  fileShareUrl(entry: Entry) {
+    const name = entry.savedName ?? entry.file.name;
+    const image = entry.file.image ?? /\.(apng|avif|bmp|gif|heic|heif|ico|jfif|jpe?g|png|svg|tiff?|webp)$/i.test(name);
+    const params = new URLSearchParams({ name });
+    if (this.currentFolder()) params.set('folder', this.currentFolder());
+    return `/share/${image ? 'image' : 'file'}?${params}`;
+  }
+
+  async copyShareLink(path: string) {
+    const absolute = `${window.location.origin}${path}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(absolute);
+      } else {
+        const input = document.createElement('textarea');
+        input.value = absolute;
+        input.style.position = 'fixed';
+        input.style.opacity = '0';
+        document.body.appendChild(input);
+        input.select();
+        const copied = document.execCommand('copy');
+        input.remove();
+        if (!copied) throw new Error('copy-failed');
+      }
+      this.notice.set({ text: 'Share link copied.', error: false });
+    } catch {
+      this.notice.set({ text: `Share link: ${absolute}`, error: true });
+    }
+  }
 
   notePreview(text: string) { return text.length > 120 ? `${text.slice(0, 120)}...` : text; }
 

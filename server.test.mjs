@@ -41,6 +41,15 @@ test('Node backend supports the app API and serves the frontend', async t => {
   assert.equal(home.status, 200);
   assert.match(await home.text(), /app-dropfiles/);
   assert.equal((await get('/api/links')).status, 401);
+  const shareRedirect = await fetch(base + '/share/note?id=1', { redirect: 'manual' });
+  assert.equal(shareRedirect.status, 302);
+  assert.equal(shareRedirect.headers.get('location'), '/?next=%2Fshare%2Fnote%3Fid%3D1');
+  const imageRedirect = await fetch(base + '/api/image?name=pixel.png', { redirect: 'manual' });
+  assert.equal(imageRedirect.status, 302);
+  assert.equal(imageRedirect.headers.get('location'), '/?next=%2Fapi%2Fimage%3Fname%3Dpixel.png');
+  const downloadRedirect = await fetch(base + '/api/download?name=note.txt', { redirect: 'manual' });
+  assert.equal(downloadRedirect.status, 302);
+  assert.equal(downloadRedirect.headers.get('location'), '/?next=%2Fapi%2Fdownload%3Fname%3Dnote.txt');
   assert.deepEqual(await (await get('/api/auth/status')).json(), { authenticated: false, mustChangePassword: false });
   assert.equal((await postJson('/api/links', { url: 'https://example.test/blocked' })).status, 401);
   const login = await get('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'naphou' }) });
@@ -69,10 +78,13 @@ test('Node backend supports the app API and serves the frontend', async t => {
   assert.equal((await get('/api/state', { method: 'PUT', headers: { ...headers }, body: JSON.stringify({ tab: 'bad' }) })).status, 400);
 
   assert.equal((await postJson('/api/links', { url: 'https://example.test/one' })).status, 201);
+  const noteResponse = await postJson('/api/links', { text: 'Hello **shared** note' });
+  assert.equal(noteResponse.status, 201);
+  const sharedNote = await noteResponse.json();
   await postJson('/api/links', { url: 'https://example.test/one' });
-  assert.equal((await (await get('/api/links')).json()).length, 1);
+  assert.equal((await (await get('/api/links')).json()).length, 2);
   assert.equal((await postJson('/api/links', { action: 'update', original: 'https://example.test/one', url: 'https://example.test/two', title: 'Two' })).status, 200);
-  assert.deepEqual(await (await get('/api/links')).json(), [{ url: 'https://example.test/two', title: 'Two' }]);
+  assert.deepEqual((await (await get('/api/links')).json()).filter(item => 'url' in item), [{ url: 'https://example.test/two', title: 'Two' }]);
   assert.equal((await postJson('/api/links', { url: 'javascript:alert(1)' })).status, 400);
 
   const upload = async (name, bytes, folder = '') => get(`/api/files?name=${encodeURIComponent(name)}${folder ? `&folder=${encodeURIComponent(folder)}` : ''}`, {
@@ -92,6 +104,21 @@ test('Node backend supports the app API and serves the frontend', async t => {
   const download = await get('/api/download?name=note.txt');
   assert.equal(download.headers.get('content-disposition'), "attachment; filename*=UTF-8''note.txt");
   assert.equal(await download.text(), 'hello world');
+  const sharedImage = await get('/share/image?name=pixel.png');
+  assert.equal(sharedImage.status, 200);
+  assert.equal(sharedImage.headers.get('content-type'), 'image/png');
+  assert.match(sharedImage.headers.get('content-disposition'), /^inline;/);
+  assert.deepEqual(Buffer.from(await sharedImage.arrayBuffer()), png);
+  const sharedFile = await get('/share/file?name=note.txt');
+  assert.equal(sharedFile.status, 200);
+  assert.equal(sharedFile.headers.get('content-disposition'), "attachment; filename*=UTF-8''note.txt");
+  assert.equal(await sharedFile.text(), 'hello world');
+  const sharedNotePage = await get(`/share/note?id=${sharedNote.id}`);
+  assert.equal(sharedNotePage.status, 200);
+  assert.match(sharedNotePage.headers.get('content-type'), /^text\/html/);
+  assert.match(await sharedNotePage.text(), /Hello <strong>shared<\/strong> note/);
+  const missingNotePage = await get('/share/note?id=999');
+  assert.equal(missingNotePage.status, 404);
   const zipResponse = await postJson('/api/download-zip', { folder: '', names: ['note.txt', 'pixel.png'] });
   assert.equal(zipResponse.status, 200);
   assert.equal(zipResponse.headers.get('content-type'), 'application/zip');
@@ -112,7 +139,7 @@ test('Node backend supports the app API and serves the frontend', async t => {
   assert.equal((await get('/api/download?name=note+%281%29.txt')).status, 404);
   const deletedLinks = await postJson('/api/links', { action: 'delete', urls: ['https://example.test/two'] });
   assert.deepEqual(await deletedLinks.json(), { deleted: ['https://example.test/two'] });
-  assert.equal((await (await get('/api/links')).json()).length, 0);
+  assert.deepEqual((await (await get('/api/links')).json()).filter(item => 'url' in item), []);
   const inspection = new DatabaseSync(databaseFile);
   assert.deepEqual(
     inspection.prepare('SELECT folder, name FROM files ORDER BY folder, name').all().map(row => ({ ...row })),

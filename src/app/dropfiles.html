@@ -67,6 +67,7 @@
                     [innerHTML]="markdown(notePreview(item.text))"></button>
                   <button class="button link-action" type="button" (click)="openNoteEditor(item); editor.showModal()">Edit</button>
                 }
+                <button class="button link-action" type="button" (click)="copyShareLink(itemShareUrl(item))">Copy link</button>
                 <button class="button danger link-action" type="button" (click)="deleteLinks([itemKey(item)])">Delete</button>
               </li>
             }
@@ -178,6 +179,7 @@
               <p class="file-meta">{{ fileMeta(entry) }}</p>
             </div>
             @if (entry.saved) {
+              <button class="button link-action" type="button" (click)="copyShareLink(fileShareUrl(entry))">Copy link</button>
               <a class="button download-one" [href]="api.downloadUrl(entry.savedName ?? entry.file.name, currentFolder())" [attr.download]="entry.savedName ?? entry.file.name">Download</a>
               <span class="saved"><svg><use href="#check"/></svg> Saved</span>
             }

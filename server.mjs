@@ -111,6 +111,29 @@ function validNoteText(value) {
 function allNotes(db) {
   return [...db.listLinks(), ...db.listNotes()];
 }
+const escapeHtmlText = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] ?? char);
+function noteToHtml(markdown) {
+  return escapeHtmlText(markdown).split(/\r?\n/).map(line => {
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    let content = heading ? heading[2] : line;
+    content = content
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    if (heading) return `<strong>${content}</strong>`;
+    if (/^[-*]\s+/.test(content)) return `• ${content.replace(/^[-*]\s+/, '')}`;
+    return content;
+  }).join('<br>');
+}
+function sharePage(title, body) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtmlText(title)} — Naphou</title><style>body{margin:0;background:#f4f5f7;color:#171a1f;font:16px/1.6 system-ui,sans-serif}.card{max-width:760px;margin:48px auto;padding:32px;background:#fff;border:1px solid #e1e4e8;border-radius:16px;box-shadow:0 8px 30px #0000000d}.eyebrow{margin:0 0 8px;color:#596170;font-size:13px;letter-spacing:.08em;text-transform:uppercase}h1{margin:0 0 20px;font-size:26px}.note :first-child{margin-top:0}.note{overflow-wrap:anywhere}code{background:#f4f5f7;padding:2px 5px;border-radius:4px}a{color:#2357d8}.back{margin-top:28px;font-size:14px}</style></head><body><main class="card"><p class="eyebrow">Shared from Naphou</p><h1>${escapeHtmlText(title)}</h1><div class="note">${body}</div><p class="back"><a href="/">Open Naphou</a></p></main></body></html>`;
+}
+function redirectToLogin(res, pathname, search = '') {
+  const next = `${pathname}${search}`;
+  res.writeHead(302, { Location: `/?next=${encodeURIComponent(next)}`, 'Cache-Control': 'no-store', 'Content-Length': 0 });
+  res.end();
+}
 function dosDateTime(value) {
   const date = value instanceof Date ? value : new Date(value);
   const year = Math.min(2107, Math.max(1980, date.getFullYear()));
@@ -232,8 +255,45 @@ const server = http.createServer(async (req, res) => {
   const subfolder = url.searchParams.get('folder') ?? '';
   try {
     if (await auth.handle(req, res, pathname, json, error)) return;
-    if (pathname.startsWith('/api/') && (!auth.authenticated(req) || (auth.mustChange(req) && pathname !== '/api/auth/change-password'))) {
-      error(res, 401, auth.authenticated(req) ? 'Change your password before continuing.' : 'Sign in to continue.'); return;
+    const signedIn = auth.authenticated(req);
+    const needsPasswordChange = auth.mustChange(req);
+    if (pathname.startsWith('/share/') && (!signedIn || needsPasswordChange)) {
+      redirectToLogin(res, pathname, url.search); return;
+    }
+    if (pathname.startsWith('/api/') && (!signedIn || (needsPasswordChange && pathname !== '/api/auth/change-password'))) {
+      if (req.method === 'GET' && (pathname === '/api/image' || pathname === '/api/download')) {
+        redirectToLogin(res, pathname, url.search); return;
+      }
+      error(res, 401, signedIn ? 'Change your password before continuing.' : 'Sign in to continue.'); return;
+    }
+    if (req.method === 'GET' && pathname.startsWith('/share/')) {
+      if (pathname === '/share/note') {
+        const id = Number(url.searchParams.get('id'));
+        const note = Number.isInteger(id) && id > 0 ? db.listNotes().find(item => item.id === id) : null;
+        if (!note) { send(res, 404, sharePage('Note not found', '<p>This note is not available.</p>'), 'text/html; charset=utf-8'); return; }
+        send(res, 200, sharePage('Shared note', noteToHtml(note.text)), 'text/html; charset=utf-8'); return;
+      }
+      if (pathname === '/share/link') {
+        const linkUrl = url.searchParams.get('url') ?? '';
+        const link = db.listLinks().find(item => item.url === linkUrl);
+        if (!link) { send(res, 404, sharePage('Link not found', '<p>This link is not available.</p>'), 'text/html; charset=utf-8'); return; }
+        const href = escapeHtmlText(link.url);
+        send(res, 200, sharePage(link.title, `<p><a href="${href}" target="_blank" rel="noopener noreferrer">${href}</a></p>`), 'text/html; charset=utf-8'); return;
+      }
+      if (pathname === '/share/image' || pathname === '/share/file') {
+        const file = filePathFor(rootFolder, subfolder, name);
+        if (!file || (pathname === '/share/image' && !IMAGE_TYPES.has(path.extname(name).toLowerCase())) || !(await checkRegularNoLink(file))) {
+          send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return;
+        }
+        const info = await stat(file);
+        if (pathname === '/share/image') {
+          res.writeHead(200, { 'Content-Type': IMAGE_TYPES.get(path.extname(name).toLowerCase()), 'Content-Length': info.size, 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin', 'Content-Security-Policy': "sandbox; default-src 'none'" });
+        } else {
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': info.size, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        }
+        createReadStream(file).pipe(res); return;
+      }
+      send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return;
     }
     if (req.method === 'GET' && (ASSETS.has(pathname) || /^\/[A-Za-z0-9_-]+\.(?:js|css)$/.test(pathname))) {
       const [filename, contentType] = ASSETS.get(pathname) ?? [pathname.slice(1), pathname.endsWith('.js') ? 'text/javascript' : 'text/css'];
