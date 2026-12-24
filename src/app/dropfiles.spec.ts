@@ -68,6 +68,32 @@ function addThrough(selector: string, type: 'drop' | 'change', files: File[]) {
 }
 
 describe('Dropfiles', () => {
+  it('opens the rename dialog from the file action and submits the new name', async () => {
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [{ name: 'a.txt', size: 1, image: false }] });
+    const renameFile = vi.fn().mockResolvedValue({ name: 'renamed.txt' });
+    Object.assign(api, { renameFile });
+    await openPage();
+    const dialog = element<HTMLDialogElement>('dialog:has(input[aria-label="New file name"])');
+    const showModal = vi.fn(() => { dialog.open = true; });
+    const close = vi.fn();
+    dialog.showModal = showModal;
+    dialog.close = close;
+    element<HTMLButtonElement>('button[aria-label="Rename a.txt"]').click();
+    fixture.detectChanges();
+    expect(showModal).toHaveBeenCalledOnce();
+    const input = element<HTMLInputElement>('input[aria-label="New file name"]');
+    expect(input.value).toBe('a.txt');
+    input.value = 'renamed.txt';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(renameFile).toHaveBeenCalledWith('', 'a.txt', 'renamed.txt');
+    expect(close).toHaveBeenCalledOnce();
+    expect(element('.file-name').textContent).toBe('renamed.txt');
+  });
+
   it('restores and saves the selected tab, folder, and file view', async () => {
     api.state.mockResolvedValue({ tab: 'links', folder: 'Trips', view: 'tiles' });
     await openPage();

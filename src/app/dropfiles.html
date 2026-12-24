@@ -282,8 +282,8 @@
       }
     </section>
     <footer><svg><use href="#lock"/></svg> Sign-in is required to view or manage shared content.</footer>
-    <dialog #renameDialog class="create-folder-dialog" (click)="$event.target === renameDialog && renameDialog.close()">
-      <form method="dialog" class="create-folder-dialog-form" (submit)="$event.preventDefault(); confirmRename(renameDialog)">
+    <dialog #renameDialog class="create-folder-dialog" (click)="onBackdrop($event, renameDialog)">
+      <form class="create-folder-dialog-form" (submit)="$event.preventDefault(); confirmRename(renameDialog)">
         <h2>Rename file</h2>
         <p>Enter a new name for this file.</p>
         <input type="text" aria-label="New file name" [value]="renameValue()" (input)="renameValue.set($any($event.target).value)" maxlength="255" [disabled]="busy()">
