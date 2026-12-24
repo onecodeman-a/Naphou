@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import { createReadStream, constants as fsConstants } from 'node:fs';
-import { access, link, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
+import { access, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { AuthService } from './auth-service.mjs';
@@ -28,6 +28,9 @@ function validName(name) {
   return typeof name === 'string' && name.length > 0 && name !== '.' && name !== '..' && !name.startsWith('.') &&
     Buffer.byteLength(name, 'utf8') <= 255 && !/[\/\\\x00-\x1f\x7f-\x9f\uD800-\uDFFF]/u.test(name);
 }
+function validFolderName(name) {
+  return typeof name === 'string' && name.split('/').every(validName);
+}
 function send(res, status, body, kind = 'application/json; charset=utf-8', extra = {}) {
   const bytes = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
   res.writeHead(status, { 'Content-Type': kind, 'Content-Length': bytes.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin', ...extra });
@@ -37,7 +40,7 @@ function json(res, status, data) { send(res, status, data); }
 function error(res, status, message) { json(res, status, { error: message }); }
 function filePathFor(root, folder, name) {
   if (!validName(name)) return null;
-  if (folder && !validName(folder)) return null;
+  if (folder && !validFolderName(folder)) return null;
   return path.join(root, folder, name);
 }
 async function checkRegularNoLink(file) {
@@ -55,13 +58,16 @@ async function readJsonBody(req, limit = MAX_JSON) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 async function folderPath(root, name = '', create = false) {
-  if (name && !validName(name)) throw new Error('invalid-folder');
-  const target = path.join(root, name);
-  if (create && name) {
-    try { await mkdir(target); } catch (err) { if (err.code !== 'EEXIST') throw err; }
+  if (name && !validFolderName(name)) throw new Error('invalid-folder');
+  let target = root;
+  for (const segment of name ? name.split('/') : []) {
+    target = path.join(target, segment);
+    if (create) {
+      try { await mkdir(target); } catch (err) { if (err.code !== 'EEXIST') throw err; }
+    }
+    const info = await lstat(target);
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('invalid-folder');
   }
-  const info = await lstat(target);
-  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('invalid-folder');
   return target;
 }
 async function uniqueLink(source, directory, name) {
@@ -80,6 +86,36 @@ async function uniqueLink(source, directory, name) {
     catch (err) { if (err.code !== 'EEXIST') throw err; }
   }
   throw new Error('too-many-files');
+}
+async function countRegularFiles(directory) {
+  let count = 0;
+  let children;
+  try { children = await readdir(directory, { withFileTypes: true }); } catch { return 0; }
+  for (const child of children) {
+    if (!validName(child.name) || child.isSymbolicLink()) continue;
+    const target = path.join(directory, child.name);
+    try {
+      const info = await lstat(target);
+      if (info.isFile() && !info.isSymbolicLink()) count++;
+      else if (info.isDirectory() && !info.isSymbolicLink()) count += await countRegularFiles(target);
+    } catch { /* Ignore entries removed while counting. */ }
+  }
+  return count;
+}
+async function folderSize(directory) {
+  let total = 0;
+  let children;
+  try { children = await readdir(directory, { withFileTypes: true }); } catch { return 0; }
+  for (const child of children) {
+    if (!validName(child.name) || child.isSymbolicLink()) continue;
+    try {
+      const absolute = path.join(directory, child.name);
+      const info = await lstat(absolute);
+      if (info.isFile() && !info.isSymbolicLink()) total += info.size;
+      else if (info.isDirectory() && !info.isSymbolicLink()) total += await folderSize(absolute);
+    } catch { /* Ignore files removed during traversal. */ }
+  }
+  return total;
 }
 async function listFolders(root, output = [], prefix = '', depth = 0) {
   if (depth > 20 || output.length >= 2000) return output;
@@ -168,7 +204,7 @@ function canonicalSharePath(pathname, searchParams) {
   if (pathname === '/share/image' || pathname === '/share/file') {
     const name = searchParams.get('name') ?? '';
     const folder = searchParams.get('folder') ?? '';
-    if (!validName(name) || (folder && !validName(folder))) return null;
+    if (!validName(name) || (folder && !validFolderName(folder))) return null;
     return sharePathForFile(pathname.slice('/share/'.length), name, folder);
   }
   if (pathname === '/share/note') {
@@ -420,13 +456,61 @@ const server = http.createServer(async (req, res) => {
         uploadFolder: rootFolder,
         database: db.file,
         storageLocations: [
-          { key: 'uploadFolder', label: 'Files and folders', path: rootFolder },
-          { key: 'database', label: 'SQLite database (links, metadata, app state)', path: db.file },
+          { key: 'uploadFolder', label: 'Files and folders', path: rootFolder, relativePath: path.relative(ROOT, rootFolder) || '.' },
+          { key: 'database', label: 'SQLite database (links, metadata, app state)', path: db.file, relativePath: path.relative(ROOT, db.file) || '.' },
         ],
       }); return;
     }
     if (req.method === 'GET' && pathname === '/api/folders') {
       json(res, 200, await listFolders(rootFolder)); return;
+    }
+    if (req.method === 'POST' && pathname === '/api/folders') {
+      if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'Open Dropfiles on this server to create folders.'); return; }
+      let data;
+      try { data = await readJsonBody(req); } catch { error(res, 400, 'Invalid request body.'); return; }
+      const name = typeof data?.name === 'string' ? data.name.trim() : '';
+      const parent = typeof data?.parent === 'string' ? data.parent : '';
+      if (!validName(name) || (parent && !validFolderName(parent))) { error(res, 400, 'Enter a valid folder name.'); return; }
+      try {
+        const parentPath = await folderPath(rootFolder, parent);
+        await mkdir(path.join(parentPath, name));
+        const folder = parent ? `${parent}/${name}` : name;
+        json(res, 201, { name, path: folder });
+      } catch (err) { error(res, err.code === 'EEXIST' ? 409 : err.message === 'invalid-folder' || err.code === 'ENOENT' ? 404 : 500, err.code === 'EEXIST' ? 'A folder with that name already exists.' : 'Could not create the folder.'); }
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/api/folder-delete') {
+      if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'Open Dropfiles on this server to delete folders.'); return; }
+      let data;
+      try { data = await readJsonBody(req); } catch { error(res, 400, 'Invalid request body.'); return; }
+      const folder = typeof data?.folder === 'string' ? data.folder : '';
+      if (!folder || !validFolderName(folder)) { error(res, 400, 'Choose a valid folder to delete.'); return; }
+      try {
+        const target = await folderPath(rootFolder, folder);
+        const count = await countRegularFiles(target);
+        const required = `delete ${folder.split('/').at(-1)}`;
+        if (count && data.confirmation !== required) { json(res, 200, { requiresConfirmation: true, fileCount: count, confirmation: required }); return; }
+        if (data.confirmation && data.confirmation !== required) { error(res, 400, 'The confirmation text did not match.'); return; }
+        const tree = await listFolders(rootFolder);
+        const removedFiles = [];
+        for (const node of tree.filter(item => item.path === folder || item.path.startsWith(`${folder}/`))) {
+          const dir = path.join(rootFolder, node.path);
+          try {
+            for (const item of await readdir(dir, { withFileTypes: true })) if (item.isFile() && validName(item.name)) removedFiles.push({ folder: node.path, name: item.name });
+          } catch { /* Folder may have been removed concurrently. */ }
+        }
+        try { for (const item of await readdir(target, { withFileTypes: true })) if (item.isFile() && validName(item.name)) removedFiles.push({ folder, name: item.name }); } catch {}
+        await rm(target, { recursive: true, force: false });
+        for (const item of removedFiles) disableFileShares(item.folder, item.name);
+        db.deleteFolder(folder);
+        json(res, 200, { deleted: true });
+      } catch (err) { error(res, err.message === 'invalid-folder' || err.code === 'ENOENT' ? 404 : 500, 'Could not delete the folder.'); }
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/api/folder-sizes') {
+      const folders = await listFolders(rootFolder);
+      const sizes = await Promise.all(folders.map(async folder => [folder.path, await folderSize(path.join(rootFolder, folder.path))]));
+      json(res, 200, { total: await folderSize(rootFolder), folders: Object.fromEntries(sizes) }); return;
     }
     if (req.method === 'GET' && pathname === '/api/images') {
       const dir = await folderPath(rootFolder, subfolder);
@@ -436,7 +520,7 @@ const server = http.createServer(async (req, res) => {
         if (!validName(item.name)) continue;
         try {
           const info = await lstat(path.join(dir, item.name));
-          if (info.isFile() && !info.isSymbolicLink()) files.push({ name: item.name, size: info.size, image: IMAGE_TYPES.has(path.extname(item.name).toLowerCase()) });
+          if (info.isFile() && !info.isSymbolicLink()) files.push({ name: item.name, size: info.size, image: IMAGE_TYPES.has(path.extname(item.name).toLowerCase()), createdAt: info.birthtimeMs, modifiedAt: info.mtimeMs });
         } catch { /* Ignore entries removed while listing. */ }
       }
       files.sort((a,b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
@@ -456,13 +540,13 @@ const server = http.createServer(async (req, res) => {
       }
       createReadStream(file).pipe(res); return;
     }
-    if (req.method !== 'POST' || !['/api/files', '/api/group', '/api/delete', '/api/links', '/api/notes', '/api/download-zip', '/api/share'].includes(pathname)) { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
+    if (req.method !== 'POST' || !['/api/files', '/api/group', '/api/delete', '/api/rename', '/api/links', '/api/notes', '/api/download-zip', '/api/share'].includes(pathname)) { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
     if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'Open Dropfiles on this server to upload.'); return; }
     if (pathname === '/api/download-zip') {
       let data;
       try { data = await readJsonBody(req); } catch { error(res, 400, 'Invalid request body.'); return; }
       const { folder: relative, names } = data ?? {};
-      if (typeof relative !== 'string' || (relative && !validName(relative)) || !Array.isArray(names) || !names.length || names.some(n => !validName(n))) {
+      if (typeof relative !== 'string' || (relative && !validFolderName(relative)) || !Array.isArray(names) || !names.length || names.some(n => !validName(n))) {
         error(res, 400, 'Choose valid files to download.'); return;
       }
       try {
@@ -483,7 +567,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (pathname === '/api/files') {
-      if (!validName(name) || (subfolder && !validName(subfolder))) { error(res, 400, 'That file or folder name is not supported.'); req.resume(); return; }
+      if (!validName(name) || (subfolder && !validFolderName(subfolder))) { error(res, 400, 'That file or folder name is not supported.'); req.resume(); return; }
       const declared = Number(req.headers['content-length']);
       if (!Number.isFinite(declared) || declared < 0) { error(res, 411, 'A file size is required.'); req.resume(); return; }
       if (declared > MAX_BYTES) { error(res, 413, 'Files must be 256 MB or smaller.'); req.resume(); return; }
@@ -515,9 +599,28 @@ const server = http.createServer(async (req, res) => {
       if (data.enabled) db.enableShare(parsed.key); else db.disableShare(parsed.key);
       json(res, 200, { key: parsed.key, enabled: data.enabled }); return;
     }
+    if (pathname === '/api/rename') {
+      const { folder: relative = '', name, newName } = data ?? {};
+      if (typeof relative !== 'string' || (relative && !validFolderName(relative)) || !validName(name) || !validName(newName)) { error(res, 400, 'Enter a valid file name.'); return; }
+      try {
+        const dir = await folderPath(rootFolder, relative);
+        const source = path.join(dir, name), destination = path.join(dir, newName);
+        if (!(await checkRegularNoLink(source))) { error(res, 404, 'File not found.'); return; }
+        if (name !== newName) {
+          try { await link(source, destination); } catch (err) { error(res, err.code === 'EEXIST' ? 409 : 500, err.code === 'EEXIST' ? 'A file with that name already exists.' : 'Could not rename the file.'); return; }
+          await unlink(source);
+          const info = await stat(destination);
+          db.deleteFile(relative, name);
+          db.recordFile(relative, newName, info.size, IMAGE_TYPES.has(path.extname(newName).toLowerCase()));
+          disableFileShares(relative, name);
+        }
+        json(res, 200, { name: newName });
+      } catch { error(res, 404, 'Could not rename the file.'); }
+      return;
+    }
     if (pathname === '/api/delete') {
       const { folder: relative, names } = data;
-      if (typeof relative !== 'string' || (relative && !validName(relative)) || !Array.isArray(names) || !names.length || names.some(n => !validName(n))) { error(res, 400, 'Choose valid files to delete.'); return; }
+      if (typeof relative !== 'string' || (relative && !validFolderName(relative)) || !Array.isArray(names) || !names.length || names.some(n => !validName(n))) { error(res, 400, 'Choose valid files to delete.'); return; }
       try {
         const dir = await folderPath(rootFolder, relative);
         const deleted = [], failed = [];

@@ -100,6 +100,7 @@ export function openDatabase(folder) {
     ON CONFLICT(folder, name) DO UPDATE SET size = excluded.size, image = excluded.image, updated_at = excluded.updated_at
   `);
   const deleteFileStatement = sqlite.prepare('DELETE FROM files WHERE folder = ? AND name = ?');
+  const deleteFolderFilesStatement = sqlite.prepare("DELETE FROM files WHERE folder = ? OR folder LIKE ? ESCAPE '\\'");
   const listFileNamesStatement = sqlite.prepare('SELECT name FROM files WHERE folder = ?');
   const insertSessionStatement = sqlite.prepare('INSERT INTO sessions (token_hash, expires_at, created_at) VALUES (?, ?, ?)');
   const getSessionStatement = sqlite.prepare('SELECT expires_at FROM sessions WHERE token_hash = ?');
@@ -172,6 +173,10 @@ export function openDatabase(folder) {
       upsertFileStatement.run(targetFolder, name, size, image ? 1 : 0, timestamp, timestamp);
     },
     deleteFile(targetFolder, name) { deleteFileStatement.run(targetFolder, name); },
+    deleteFolder(targetFolder) {
+      const escaped = targetFolder.replace(/[\\%_]/g, char => `\\${char}`);
+      deleteFolderFilesStatement.run(targetFolder, `${escaped}/%`);
+    },
     syncFolder(targetFolder, entries) {
       transaction(() => {
         const current = new Set(entries.map(entry => entry.name));

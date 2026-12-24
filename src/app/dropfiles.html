@@ -11,6 +11,10 @@
     <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
     <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></symbol>
+    <symbol id="rename" viewBox="0 0 24 24"><path d="m4 16.5-.8 4.3 4.3-.8L20 7.5 16.5 4 4 16.5ZM14.8 5.7l3.5 3.5"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 14h10l1-14M9 7V4h6v3"/></symbol>
     <symbol id="list-view" viewBox="0 0 24 24"><path d="M9 5h11M9 12h11M9 19h11"/><circle cx="4" cy="5" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="19" r="1"/></symbol>
     <symbol id="tile-view" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></symbol>
     <symbol id="gear" viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1a1.8 1.8 0 0 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3.1 1.3v.2a1.8 1.8 0 0 1-3.6 0v-.2a1.8 1.8 0 0 0-3.1-1.3l-.1.1a1.8 1.8 0 0 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-1.3-3.1h-.2a1.8 1.8 0 0 1 0-3.6h.2a1.8 1.8 0 0 0 1.3-3.1l-.1-.1a1.8 1.8 0 0 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3.1-1.3v-.2a1.8 1.8 0 0 1 3.6 0v.2a1.8 1.8 0 0 0 3.1 1.3l.1-.1a1.8 1.8 0 0 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 1.3 3.1h.2a1.8 1.8 0 0 1 0 3.6h-.2a1.8 1.8 0 0 0-1.3 3.1Z"/></symbol>
@@ -37,33 +41,43 @@
         <h2>App stats</h2>
         <div class="stats-grid">
           <div class="stat-card"><strong>{{ entries().length }}</strong><span>Files in current folder</span></div>
-          <div class="stat-card size-stat"><strong>{{ formatBytes(entries().reduce((total, entry) => total + entry.file.size, 0)) }} <button type="button" class="size-info" aria-label="Show precise folder size" [attr.aria-expanded]="sizeTooltipOpen()" (click)="sizeTooltipOpen.update(open => !open)"><svg><use href="#info"/></svg></button></strong><span>Current folder size</span>@if (sizeTooltipOpen()) { <span class="size-tooltip" role="status">{{ entries().reduce((total, entry) => total + entry.file.size, 0).toLocaleString() }} bytes</span> }</div>
+          <div class="stat-card size-stat"><strong>{{ formatBytes(folderSizes().total) }} <button type="button" class="size-info" aria-label="Show precise total storage size" [attr.aria-expanded]="sizeTooltipOpen()" (click)="sizeTooltipOpen.update(open => !open)"><svg><use href="#info"/></svg></button></strong><span>Total storage size</span>@if (sizeTooltipOpen()) { <span class="size-tooltip" role="status">{{ folderSizes().total.toLocaleString() }} bytes</span> }</div>
           <div class="stat-card"><strong>{{ links().length }}</strong><span>Saved notes and links</span></div>
           <div class="stat-card"><strong>{{ folderTree().length + 1 }}</strong><span>Folders</span></div>
         </div>
-        <h2>Storage locations</h2>
+        <h2>Folder sizes</h2>
+        <ul class="folder-sizes">
+          <li><strong class="folder-size-name"><svg><use href="#folder"/></svg>Root</strong><span>{{ formatBytes(folderSizes().total) }}</span></li>
+          @for (node of folderTree(); track node.path) {
+            <li [style.padding-left.px]="16 + node.depth * 22"><button type="button" class="size-folder-toggle" [attr.aria-expanded]="expandedSizeFolders().has(node.path)" (click)="toggleSizeFolder(node.path)">{{ expandedSizeFolders().has(node.path) ? '▾' : '▸' }} <svg><use href="#folder"/></svg> {{ node.path.split('/').at(-1) }}</button><span>{{ formatBytes(folderSizes().folders[node.path] ?? 0) }}</span></li>
+            @if (expandedSizeFolders().has(node.path)) {
+              @for (child of folderTree(); track child.path) {
+                @if (child.path.startsWith(node.path + '/') && child.depth === node.depth + 1) {
+                  <li class="folder-size-child" [style.padding-left.px]="32 + child.depth * 22"><span class="folder-size-name"><svg><use href="#folder"/></svg>{{ child.path.split('/').at(-1) }}</span><span>{{ formatBytes(folderSizes().folders[child.path] ?? 0) }}</span></li>
+                }
+              }
+            }
+          }
+        </ul>
+        <div class="settings-section-heading"><h2>Storage locations</h2><button type="button" class="path-toggle" (click)="toggleStoragePaths()">{{ showFullStoragePaths() ? 'Show relative paths' : 'Show full paths' }}</button></div>
         <div class="storage-details">
           @for (location of storageLocations(); track location.key) {
-            <p><strong>{{ location.label }}:</strong> <code>{{ location.path }}</code></p>
+            <div class="storage-location-card">
+              <span class="storage-location-icon"><svg><use [attr.href]="location.key === 'database' ? '#file' : '#folder'"/></svg></span>
+              <div class="storage-location-copy"><strong>{{ location.label }}</strong><code>{{ showFullStoragePaths() ? location.path : (location.relativePath ?? location.path) }}</code></div>
+            </div>
           } @empty { <p>Loading storage locations…</p> }
         </div>
-        <h2>Folder structure</h2>
-        <ul class="folder-tree">
-          <li class="folder-tree-root"><svg><use href="#folder"/></svg> {{ folder() }}</li>
-          @for (node of folderTree(); track node.path) {
-            <li [style.padding-left.px]="16 + node.depth * 22"><svg><use href="#folder"/></svg> {{ node.path.split('/').at(-1) }}</li>
-          } @empty { <li class="folder-tree-empty">No subfolders</li> }
-        </ul>
       </section>
     } @if (activeTab() !== 'settings' && activeTab() === 'files') {
     <section id="drop-zone" class="drop-zone" [class.dragging]="dragging()"
       (dragenter)="onDragEnter($event)" (dragleave)="onDragLeave()" (drop)="onDrop($event)" aria-labelledby="drop-title">
-      <span class="drop-icon"><svg><use href="#upload"/></svg></span>
-      <h2 id="drop-title">Drag &amp; drop files here</h2>
-      <p>Any file type, one or many.</p>
+      <h2 id="drop-title" class="upload-heading"><span class="drop-icon"><svg><use href="#upload"/></svg></span><span class="desktop-upload-copy">Drag &amp; drop files here</span><span class="mobile-upload-copy">Choose files to upload</span></h2>
+      <p><span class="desktop-upload-copy">Any file type, one or many.</span><span class="mobile-upload-copy">Tap Browse files to select one or more files.</span></p>
       <button #browse id="browse" [disabled]="busy()" (click)="fileInput.click()" class="button button-primary" type="button">Browse files</button>
       <input #fileInput id="file-input" [disabled]="busy()" (change)="onInput(fileInput)" type="file" multiple hidden>
     </section>
+    <button type="button" class="mobile-upload-fab" aria-label="Upload files" [disabled]="busy()" (click)="fileInput.click()"><svg><use href="#upload"/></svg></button>
     }
     <section class="destination" aria-labelledby="notes-title" [hidden]="activeTab() !== 'links'">
       <span class="tile"><svg><use href="#file"/></svg></span>
@@ -134,23 +148,61 @@
         <h2 id="destination-title">Root</h2>
         <p id="folder-label">{{ folder() }}{{ currentFolder() ? ' / ' + currentFolder() : '' }}</p>
       </div>
-      @if (subfolders().length) {
-        <label class="folder-picker">Open folder
-          <select #folderPicker aria-label="Open folder" [disabled]="busy() || loading()"
-            (change)="openFolder(folderPicker.value, folderPicker)">
-            <option value="" [selected]="!currentFolder()">Root</option>
-            @for (name of subfolders(); track name) {
-              <option [value]="name" [selected]="name === currentFolder()">{{ name }}</option>
+      <div class="folder-controls">
+        <button type="button" class="create-folder-trigger" aria-label="Create folder" title="Create folder" [disabled]="busy() || loading()" (click)="showCreateFolder(createFolderDialog)"><svg><use href="#plus"/></svg></button>
+        <div class="folder-picker">
+          <span class="folder-picker-label">Open folder</span>
+        <button type="button" class="folder-picker-trigger" aria-label="Choose folder" [attr.aria-expanded]="folderMenuOpen()" [disabled]="busy() || loading()" (click)="folderMenuOpen.update(open => !open)">
+          {{ currentFolder() ? currentFolder().split('/').join(' / ') : 'Root' }} <span aria-hidden="true">▾</span>
+        </button>
+        @if (folderMenuOpen()) {
+          <div class="folder-picker-menu" role="listbox" aria-label="Folders">
+            <button type="button" role="option" [attr.aria-selected]="!currentFolder()" (click)="chooseFolder('')">Root</button>
+            @for (node of folderTree(); track node.path) {
+              <button type="button" role="option" [attr.aria-selected]="node.path === currentFolder()" [style.padding-left.px]="12 + node.depth * 16" (click)="chooseFolder(node.path)">{{ node.path.split('/').at(-1) }}</button>
             }
-          </select>
-        </label>
-      }
+          </div>
+        }
+        </div>
+        @if (currentFolder()) {
+          <button type="button" class="create-folder-trigger delete-folder-trigger" aria-label="Delete current folder" title="Delete current folder" [disabled]="busy() || loading()" (click)="requestFolderDelete(deleteFolderDialog)"><svg><use href="#trash"/></svg></button>
+        }
+      </div>
+      <dialog #createFolderDialog class="create-folder-dialog" (click)="$event.target === createFolderDialog && createFolderDialog.close()" (close)="newFolderName.set('')">
+        <form method="dialog" class="create-folder-dialog-form" (submit)="$event.preventDefault(); createAndOpenFolder(createFolderDialog)">
+          <h2>Create folder</h2>
+          <p>Creates the folder inside <strong>{{ currentFolder() || 'Root' }}</strong>.</p>
+          <input type="text" aria-label="New folder name" placeholder="Folder name" maxlength="255" [value]="newFolderName()" (input)="newFolderName.set($any($event.target).value)" [disabled]="busy() || loading()" autofocus>
+          <div class="create-folder-actions">
+            <button type="button" class="button" (click)="createFolderDialog.close()">Cancel</button>
+            <button type="submit" class="button button-primary" [disabled]="busy() || loading() || !newFolderName().trim()">Create &amp; open</button>
+          </div>
+        </form>
+      </dialog>
+      <dialog #deleteFolderDialog class="create-folder-dialog" (click)="$event.target === deleteFolderDialog && deleteFolderDialog.close()" (close)="folderDeletePhrase.set('')">
+        <form method="dialog" class="create-folder-dialog-form" (submit)="$event.preventDefault(); confirmFolderDelete(deleteFolderDialog)">
+          <h2>Delete folder?</h2>
+          <p>This folder contains {{ folderDeleteCount() }} {{ folderDeleteCount() === 1 ? 'file' : 'files' }} (including files in nested folders). The folder and its contents will be permanently deleted.</p>
+          <label class="delete-confirm-label">Type <code>delete {{ currentFolder().split('/').at(-1) }}</code> to confirm
+            <input type="text" aria-label="Type the delete confirmation phrase" [value]="folderDeletePhrase()" (input)="folderDeletePhrase.set($any($event.target).value)" [disabled]="busy()" autocomplete="off">
+          </label>
+          <div class="create-folder-actions">
+            <button type="button" class="button" (click)="deleteFolderDialog.close()">Cancel</button>
+            <button type="submit" class="button danger" [disabled]="busy() || folderDeletePhrase() !== 'delete ' + currentFolder().split('/').at(-1)">Delete folder</button>
+          </div>
+        </form>
+      </dialog>
     </section>
     }
     <p id="message" role="status" [hidden]="!notice().text" [class.error]="notice().error">{{ notice().text }}</p>
     <section class="queue" aria-labelledby="queue-title" [hidden]="activeTab() !== 'files'">
       <div class="queue-header">
         <h2 id="queue-title">Files <span id="count">{{ entries().length }}</span></h2>
+        <label class="sort-control">Sort by
+          <select aria-label="Sort files by" [value]="sortMode()" (change)="setSortMode($any($event.target).value)">
+            <option value="name">Name</option><option value="created">Created</option><option value="modified">Modified</option>
+          </select>
+        </label>
         <div class="view-switch" role="group" aria-label="File view">
           <button type="button" [class.active]="viewMode() === 'list'" [attr.aria-pressed]="viewMode() === 'list'" aria-label="List view" (click)="setViewMode('list')"><svg><use href="#list-view"/></svg></button>
           <button type="button" [class.active]="viewMode() === 'tiles'" [attr.aria-pressed]="viewMode() === 'tiles'" aria-label="Tile view" (click)="setViewMode('tiles')"><svg><use href="#tile-view"/></svg></button>
@@ -206,15 +258,18 @@
               <p class="file-name" [title]="entry.file.name">{{ entry.file.name }}</p>
               <p class="file-meta">{{ fileMeta(entry) }}</p>
             </div>
-            @if (entry.saved) {
-              <button class="icon-button" type="button" [title]="isShared(fileShareUrl(entry)) ? 'Shared link enabled' : 'Share'" [attr.aria-label]="(isShared(fileShareUrl(entry)) ? 'Shared link enabled for ' : 'Share ') + (entry.savedName ?? entry.file.name)" (click)="openShare(fileShareUrl(entry), shareDialog)"><svg><use [attr.href]="isShared(fileShareUrl(entry)) ? '#shared' : '#share'"/></svg></button>
-              <a class="button download-one" [href]="api.downloadUrl(entry.savedName ?? entry.file.name, currentFolder())" [attr.download]="entry.savedName ?? entry.file.name">Download</a>
-              <span class="saved"><svg><use href="#check"/></svg> Saved</span>
-            }
-            @if (entry.upload) {
-              <button type="button" class="icon-button remove" [disabled]="busy()"
-                [attr.aria-label]="'Remove ' + entry.file.name + ' from the list'" (click)="remove(entry)"><svg><use href="#close"/></svg></button>
-            }
+            <div class="file-actions">
+              @if (entry.saved) {
+                <button class="icon-button" type="button" [attr.data-tooltip]="isShared(fileShareUrl(entry)) ? 'Shared link enabled' : 'Share'" [attr.aria-label]="(isShared(fileShareUrl(entry)) ? 'Shared link enabled for ' : 'Share ') + (entry.savedName ?? entry.file.name)" (click)="openShare(fileShareUrl(entry), shareDialog)"><svg><use [attr.href]="isShared(fileShareUrl(entry)) ? '#shared' : '#share'"/></svg></button>
+                <a class="icon-button download-icon" [href]="api.downloadUrl(entry.savedName ?? entry.file.name, currentFolder())" [attr.download]="entry.savedName ?? entry.file.name" [attr.aria-label]="'Download ' + (entry.savedName ?? entry.file.name)" [attr.data-tooltip]="'Download ' + (entry.savedName ?? entry.file.name)"><svg><use href="#download"/></svg></a>
+                <span class="saved saved-icon" role="img" aria-label="Saved" data-tooltip="Saved"><svg><use href="#check"/></svg></span>
+                <button type="button" class="icon-button" [disabled]="busy() || loading()" [attr.aria-label]="'Rename ' + (entry.savedName ?? entry.file.name)" [attr.data-tooltip]="'Rename ' + (entry.savedName ?? entry.file.name)" (click)="startRename(entry, renameDialog)"><svg><use href="#rename"/></svg></button>
+              }
+              @if (entry.upload) {
+                <button type="button" class="icon-button remove" [disabled]="busy()"
+                  [attr.aria-label]="'Remove ' + entry.file.name + ' from the list'" [attr.data-tooltip]="'Remove ' + entry.file.name" (click)="remove(entry)"><svg><use href="#close"/></svg></button>
+              }
+            </div>
           </li>
         }
       </ul>
@@ -227,6 +282,17 @@
       }
     </section>
     <footer><svg><use href="#lock"/></svg> Sign-in is required to view or manage shared content.</footer>
+    <dialog #renameDialog class="create-folder-dialog" (click)="$event.target === renameDialog && renameDialog.close()">
+      <form method="dialog" class="create-folder-dialog-form" (submit)="$event.preventDefault(); confirmRename(renameDialog)">
+        <h2>Rename file</h2>
+        <p>Enter a new name for this file.</p>
+        <input type="text" aria-label="New file name" [value]="renameValue()" (input)="renameValue.set($any($event.target).value)" maxlength="255" [disabled]="busy()">
+        <div class="create-folder-actions">
+          <button type="button" class="button" (click)="renameDialog.close()">Cancel</button>
+          <button type="submit" class="button button-primary" [disabled]="busy() || !renameValue().trim()">Rename</button>
+        </div>
+      </form>
+    </dialog>
   </main>
   <dialog #shareDialog class="share-dialog" aria-labelledby="share-dialog-title" (close)="closeShare()" (click)="onBackdrop($event, shareDialog)">
     <div class="share-dialog-body">

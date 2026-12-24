@@ -61,16 +61,31 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly links = signal<SavedItem[]>([]);
   readonly notes = this.links;
   readonly folderTree = signal<FolderNode[]>([]);
+  readonly folderSizes = signal<{ total: number; folders: Record<string, number> }>({ total: 0, folders: {} });
+  readonly expandedSizeFolders = signal(new Set<string>());
   readonly storageLocations = signal<StorageLocation[]>([]);
+  readonly showFullStoragePaths = signal(false);
   readonly activeTab = signal<'files' | 'links' | 'settings'>('files');
   readonly viewMode = signal<'list' | 'tiles'>('list');
   readonly filePage = signal(1);
+  readonly sortMode = signal<'name' | 'created' | 'modified'>('name');
+  readonly renameTarget = signal<Entry | null>(null);
+  readonly renameValue = signal('');
+  readonly folderDeleteCount = signal(0);
+  readonly folderDeletePhrase = signal('');
   readonly pageSize = 20;
   readonly pageCount = computed(() => Math.max(1, Math.ceil(this.entries().length / this.pageSize)));
+  readonly sortedEntries = computed(() => [...this.entries()].sort((a, b) => {
+    const mode = this.sortMode();
+    if (mode === 'name') return (a.savedName ?? a.file.name).localeCompare(b.savedName ?? b.file.name, undefined, { sensitivity: 'base' });
+    const aDate = mode === 'created' ? a.file.createdAt : a.file.modifiedAt;
+    const bDate = mode === 'created' ? b.file.createdAt : b.file.modifiedAt;
+    return (bDate ?? 0) - (aDate ?? 0);
+  }));
   readonly visibleEntries = computed(() => {
     const max = this.pageCount();
     const page = Math.min(this.filePage(), max);
-    return this.entries().slice((page - 1) * this.pageSize, page * this.pageSize);
+    return this.sortedEntries().slice((page - 1) * this.pageSize, page * this.pageSize);
   });
   readonly linkUrl = signal('');
   readonly selectedLinks = signal(new Set<string>());
@@ -85,10 +100,13 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly folder = signal('Connecting to server…');
   readonly currentFolder = signal('');
   readonly subfolders = signal<string[]>([]);
+  readonly newFolderName = signal('');
+  readonly folderMenuOpen = signal(false);
   readonly selected = signal(new Set<Entry>());
   readonly moveTarget = signal('new');
   readonly loading = signal(false);
   private listingVersion = 0;
+  private settingsPoll: ReturnType<typeof setInterval> | undefined;
   readonly savedEntries = computed(() => this.entries().filter(entry => entry.saved));
   readonly notice = signal({ text: '', error: false });
   readonly activePreview = signal<{ entry: Entry; title: string; url: string } | null>(null);
@@ -103,7 +121,17 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly saveLabel = computed(() => this.busy() ? 'Saving…' : this.pending() === 1 ? 'Save file' : `Save ${this.pending()} files`);
 
   ngOnInit() {
+    try {
+      const savedSort = window.localStorage.getItem('dropfiles-sort-mode');
+      if (savedSort === 'created' || savedSort === 'modified' || savedSort === 'name') this.sortMode.set(savedSort);
+    } catch { /* Keep the default if storage is unavailable. */ }
     void this.checkAuth();
+  }
+
+  setSortMode(mode: string) {
+    if (mode !== 'name' && mode !== 'created' && mode !== 'modified') return;
+    this.sortMode.set(mode);
+    try { window.localStorage.setItem('dropfiles-sort-mode', mode); } catch { /* Sorting still works without persistence. */ }
   }
 
   private async checkAuth() {
@@ -134,6 +162,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     } catch { /* Keep defaults if saved app state is unavailable. */ }
     if (this.destroyed) return;
     void this.loadSavedImages(this.currentFolder());
+    void this.refreshFolderTree();
     void this.loadLinks();
   }
 
@@ -204,20 +233,42 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   }
 
   closeSizeTooltip(event: Event) {
-    if (!(event.target as HTMLElement | null)?.closest('.size-stat')) this.sizeTooltipOpen.set(false);
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest('.size-stat')) this.sizeTooltipOpen.set(false);
+    if (!target?.closest('.folder-picker')) this.folderMenuOpen.set(false);
   }
 
   setTab(tab: 'files' | 'links' | 'settings') {
     this.activeTab.set(tab);
     this.menuOpen.set(false);
-    if (tab === 'settings') void this.openSettings();
-    else this.saveUiState();
+    if (tab === 'settings') {
+      void this.openSettings();
+      if (this.settingsPoll) clearInterval(this.settingsPoll);
+      this.settingsPoll = setInterval(() => void this.refreshSettingsStructure(), 3000);
+    } else {
+      if (this.settingsPoll) clearInterval(this.settingsPoll);
+      this.settingsPoll = undefined;
+      this.saveUiState();
+    }
+  }
+
+  private async refreshFolderTree() {
+    try { this.folderTree.set(await this.api.folderTree()); } catch { /* Folder browsing still works with the current listing. */ }
+  }
+
+  private async refreshSettingsStructure() {
+    if (this.activeTab() !== 'settings' || this.destroyed) return;
+    const [tree, sizes] = await Promise.allSettled([this.api.folderTree(), this.api.folderSizes()]);
+    if (this.activeTab() !== 'settings' || this.destroyed) return;
+    if (tree.status === 'fulfilled') this.folderTree.set(tree.value);
+    if (sizes.status === 'fulfilled') this.folderSizes.set(sizes.value);
   }
 
   async openSettings() {
     try {
-      const [tree, settings, links] = await Promise.all([this.api.folderTree(), this.api.settings(), this.api.links()]);
+      const [tree, settings, links, sizes] = await Promise.all([this.api.folderTree(), this.api.settings(), this.api.links(), this.api.folderSizes()]);
       this.folderTree.set(tree);
+      this.folderSizes.set(sizes);
       this.storageLocations.set(settings.storageLocations ?? [
         { key: 'uploadFolder', label: 'Files and folders', path: settings.uploadFolder },
         { key: 'database', label: 'SQLite database (links, metadata, app state)', path: settings.database },
@@ -225,8 +276,71 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       this.links.set(links);
     } catch { this.notice.set({ text: 'Could not load app settings.', error: true }); }
   }
+  toggleStoragePaths() { this.showFullStoragePaths.update(show => !show); }
+  toggleSizeFolder(folder: string) { this.expandedSizeFolders.update(open => { const next = new Set(open); next.has(folder) ? next.delete(folder) : next.add(folder); return next; }); }
   setViewMode(view: 'list' | 'tiles') { this.viewMode.set(view); this.saveUiState(); }
   setFilePage(page: number) { this.filePage.set(Math.max(1, Math.min(this.pageCount(), page))); }
+  async requestFolderDelete(dialog: HTMLDialogElement) {
+    const folder = this.currentFolder();
+    if (!folder || this.busy()) return;
+    this.busy.set(true);
+    try {
+      const result = await this.api.deleteFolder(folder);
+      if (result.requiresConfirmation) {
+        this.folderDeleteCount.set(result.fileCount ?? 0);
+        this.folderDeletePhrase.set('');
+        dialog.showModal();
+      } else if (result.deleted) await this.finishFolderDelete(folder);
+    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not delete the folder.', error: true }); }
+    finally { this.busy.set(false); }
+  }
+
+  async confirmFolderDelete(dialog: HTMLDialogElement) {
+    const folder = this.currentFolder();
+    if (!folder || this.busy()) return;
+    this.busy.set(true);
+    try {
+      const result = await this.api.deleteFolder(folder, this.folderDeletePhrase());
+      if (result.deleted) {
+        dialog.close();
+        await this.finishFolderDelete(folder);
+      }
+    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not delete the folder.', error: true }); }
+    finally { this.busy.set(false); }
+  }
+
+  private async finishFolderDelete(folder: string) {
+    this.busy.set(false);
+    const parent = folder.includes('/') ? folder.slice(0, folder.lastIndexOf('/')) : '';
+    this.selected.set(new Set());
+    await this.openFolder(parent);
+    await Promise.all([this.refreshFolderTree(), this.api.folderSizes().then(sizes => this.folderSizes.set(sizes)).catch(() => {})]);
+    this.notice.set({ text: 'Folder deleted.', error: false });
+  }
+
+  startRename(entry: Entry, dialog: HTMLDialogElement) {
+    this.renameTarget.set(entry);
+    this.renameValue.set(entry.savedName ?? entry.file.name);
+    dialog.showModal();
+  }
+  async confirmRename(dialog: HTMLDialogElement) {
+    const entry = this.renameTarget();
+    const newName = this.renameValue().trim();
+    if (!entry || !newName || this.busy()) return;
+    this.busy.set(true);
+    try {
+      const result = await this.api.renameFile(this.currentFolder(), entry.savedName ?? entry.file.name, newName);
+      entry.file = { ...entry.file, name: result.name, image: /\.(apng|avif|bmp|gif|heic|heif|ico|jfif|jpe?g|png|svg|tiff?|webp)$/i.test(result.name) };
+      entry.savedName = result.name;
+      if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+      entry.previewUrl = entry.file.image ? imageUrl(result.name, this.currentFolder()) : undefined;
+      this.entries.update(items => [...items]);
+      this.selected.update(items => new Set(items));
+      dialog.close();
+      this.notice.set({ text: 'File renamed.', error: false });
+    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not rename the file.', error: true }); }
+    finally { this.busy.set(false); }
+  }
 
   isLink(item: SavedItem): item is SavedLink { return isLinkNote(item); }
 
@@ -443,6 +557,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
 
   ngOnDestroy() {
     this.destroyed = true;
+    if (this.settingsPoll) clearInterval(this.settingsPoll);
     for (const entry of this.entries()) this.release(entry);
   }
 
@@ -481,6 +596,36 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     } finally {
       if (version === this.listingVersion) this.loading.set(false);
     }
+  }
+
+  showCreateFolder(dialog: HTMLDialogElement) {
+    this.folderMenuOpen.set(false);
+    this.newFolderName.set('');
+    dialog.showModal();
+  }
+
+  chooseFolder(destination: string) {
+    this.folderMenuOpen.set(false);
+    if (destination !== this.currentFolder()) void this.openFolder(destination);
+  }
+
+  async createAndOpenFolder(dialog?: HTMLDialogElement) {
+    const name = this.newFolderName().trim();
+    if (!name || this.busy() || this.loading()) return;
+    this.busy.set(true);
+    try {
+      const destination = this.currentFolder() ? `${this.currentFolder()}/${name}` : name;
+      await this.api.createFolder(name, this.currentFolder());
+      await Promise.all([
+        this.refreshFolderTree(),
+        this.api.folderSizes().then(sizes => this.folderSizes.set(sizes)).catch(() => {}),
+      ]);
+      this.newFolderName.set('');
+      dialog?.close();
+      await this.openFolder(destination);
+    } catch (error) {
+      this.notice.set({ text: error instanceof Error ? error.message : 'Could not create the folder.', error: true });
+    } finally { this.busy.set(false); }
   }
 
   async openFolder(destination: string, picker?: HTMLSelectElement) {
@@ -666,7 +811,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   changePreview(direction: -1 | 1) {
     const current = this.activePreview();
     if (!current) return;
-    const images = this.entries().filter(entry => Boolean(entry.previewUrl));
+    const images = this.sortedEntries().filter(entry => Boolean(entry.previewUrl));
     const index = images.indexOf(current.entry);
     const next = images[index + direction];
     if (next?.previewUrl) this.activePreview.set({ entry: next, url: next.previewUrl, title: next.savedName ?? next.file.name });
@@ -675,7 +820,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   canNavigatePreview(direction: -1 | 1) {
     const current = this.activePreview();
     if (!current) return false;
-    const images = this.entries().filter(entry => Boolean(entry.previewUrl));
+    const images = this.sortedEntries().filter(entry => Boolean(entry.previewUrl));
     const index = images.indexOf(current.entry);
     return index + direction >= 0 && index + direction < images.length;
   }

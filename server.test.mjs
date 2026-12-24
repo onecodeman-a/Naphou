@@ -68,8 +68,8 @@ test('Node backend supports the app API and serves the frontend', async t => {
   assert.equal(settings.database, databaseFile);
   assert.equal(settings.uploadFolder, path.join(temp, 'data'));
   assert.deepEqual(settings.storageLocations, [
-    { key: 'uploadFolder', label: 'Files and folders', path: path.join(temp, 'data') },
-    { key: 'database', label: 'SQLite database (links, metadata, app state)', path: databaseFile },
+    { key: 'uploadFolder', label: 'Files and folders', path: path.join(temp, 'data'), relativePath: path.relative(ROOT, path.join(temp, 'data')) },
+    { key: 'database', label: 'SQLite database (links, metadata, app state)', path: databaseFile, relativePath: path.relative(ROOT, databaseFile) },
   ]);
   assert.deepEqual(await (await get('/api/state')).json(), {});
   const savedState = { tab: 'links', folder: 'subfolder', view: 'tiles' };

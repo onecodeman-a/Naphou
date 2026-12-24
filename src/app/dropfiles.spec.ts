@@ -10,13 +10,14 @@ const notes = new File(['notes'], 'notes.txt', { type: 'text/plain' });
 
 let fixture: ComponentFixture<DropfilesComponent>;
 let app: DropfilesComponent;
-let api: { images: ReturnType<typeof vi.fn<DropfilesApi['images']>>; folderTree: ReturnType<typeof vi.fn<DropfilesApi['folderTree']>>; settings: ReturnType<typeof vi.fn<DropfilesApi['settings']>>; state: ReturnType<typeof vi.fn<DropfilesApi['state']>>; shareState: ReturnType<typeof vi.fn<DropfilesApi['shareState']>>; setShare: ReturnType<typeof vi.fn<DropfilesApi['setShare']>>; saveState: ReturnType<typeof vi.fn<DropfilesApi['saveState']>>; links: ReturnType<typeof vi.fn<DropfilesApi['links']>>; saveLink: ReturnType<typeof vi.fn<DropfilesApi['saveLink']>>; updateLink: ReturnType<typeof vi.fn<DropfilesApi['updateLink']>>; deleteLinks: ReturnType<typeof vi.fn<DropfilesApi['deleteLinks']>>; upload: ReturnType<typeof vi.fn<DropfilesApi['upload']>>; group: ReturnType<typeof vi.fn<DropfilesApi['group']>>; deleteFiles: ReturnType<typeof vi.fn<DropfilesApi['deleteFiles']>>; downloadUrl: DropfilesApi['downloadUrl']; downloadZip: ReturnType<typeof vi.fn<DropfilesApi['downloadZip']>> };
+let api: { images: ReturnType<typeof vi.fn<DropfilesApi['images']>>; folderTree: ReturnType<typeof vi.fn<DropfilesApi['folderTree']>>; folderSizes: ReturnType<typeof vi.fn<DropfilesApi['folderSizes']>>; settings: ReturnType<typeof vi.fn<DropfilesApi['settings']>>; state: ReturnType<typeof vi.fn<DropfilesApi['state']>>; shareState: ReturnType<typeof vi.fn<DropfilesApi['shareState']>>; setShare: ReturnType<typeof vi.fn<DropfilesApi['setShare']>>; saveState: ReturnType<typeof vi.fn<DropfilesApi['saveState']>>; links: ReturnType<typeof vi.fn<DropfilesApi['links']>>; saveLink: ReturnType<typeof vi.fn<DropfilesApi['saveLink']>>; updateLink: ReturnType<typeof vi.fn<DropfilesApi['updateLink']>>; deleteLinks: ReturnType<typeof vi.fn<DropfilesApi['deleteLinks']>>; upload: ReturnType<typeof vi.fn<DropfilesApi['upload']>>; group: ReturnType<typeof vi.fn<DropfilesApi['group']>>; deleteFiles: ReturnType<typeof vi.fn<DropfilesApi['deleteFiles']>>; downloadUrl: DropfilesApi['downloadUrl']; downloadZip: ReturnType<typeof vi.fn<DropfilesApi['downloadZip']>> };
 const element = <T extends HTMLElement>(selector: string) => fixture.nativeElement.querySelector(selector) as T;
 
 beforeEach(() => {
   api = {
     images: vi.fn<DropfilesApi['images']>().mockResolvedValue({ folder: 'saved-files', images: [] }),
     folderTree: vi.fn<DropfilesApi['folderTree']>().mockResolvedValue([]),
+    folderSizes: vi.fn<DropfilesApi['folderSizes']>().mockResolvedValue({ total: 0, folders: {} }),
     settings: vi.fn<DropfilesApi['settings']>().mockResolvedValue({ uploadFolder: '/tmp/uploads', database: '/tmp/uploads/.dropfiles-data.sqlite', storageLocations: [{ key: 'uploadFolder', label: 'Files and folders', path: '/tmp/uploads' }, { key: 'database', label: 'SQLite database (links, metadata, app state)', path: '/tmp/uploads/.dropfiles-data.sqlite' }] }),
     state: vi.fn<DropfilesApi['state']>().mockResolvedValue({}),
     shareState: vi.fn<DropfilesApi['shareState']>().mockImplementation(async key => ({ key, enabled: false })),
@@ -94,20 +95,18 @@ describe('Dropfiles', () => {
     api.state.mockResolvedValue({ tab: 'files', folder: 'Trips', view: 'list' });
     api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [], folders: ['Other', 'Trips'] });
     await openPage();
-    const select = element<HTMLSelectElement>('.folder-picker select');
-    expect(select.value).toBe('Trips');
-    expect(select.options[select.selectedIndex].textContent?.trim()).toBe('Trips');
+    expect(element<HTMLButtonElement>('.folder-picker-trigger').textContent).toContain('Trips');
   });
 
-  it('shows server storage paths and folder structure on the settings page', async () => {
+  it('shows server storage locations and folder sizes on the settings page', async () => {
     await openPage();
     app.setTab('settings');
     await fixture.whenStable();
     fixture.detectChanges();
-    const details = Array.from(fixture.nativeElement.querySelectorAll('.settings-panel .storage-details p')) as HTMLElement[];
+    const details = Array.from(fixture.nativeElement.querySelectorAll('.settings-panel .storage-location-card')) as HTMLElement[];
     expect(details.map(row => row.querySelector('strong')?.textContent)).toEqual([
-      'Files and folders:',
-      'SQLite database (links, metadata, app state):',
+      'Files and folders',
+      'SQLite database (links, metadata, app state)',
     ]);
     expect(details.map(row => row.querySelector('code')?.textContent)).toEqual([
       '/tmp/uploads',
@@ -225,9 +224,7 @@ describe('Dropfiles', () => {
     expect(api.group).toHaveBeenCalledWith('', 'Summer plans', [image.name, notes.name]);
     expect(app.entries()).toHaveLength(0);
     expect(app.subfolders()).toEqual(['Summer plans']);
-    const picker = element<HTMLSelectElement>('.folder-picker select');
-    picker.value = 'Summer plans';
-    picker.dispatchEvent(new Event('change'));
+    app.chooseFolder('Summer plans');
     await fixture.whenStable();
     fixture.detectChanges();
     expect(api.images).toHaveBeenLastCalledWith('Summer plans');

@@ -2,7 +2,7 @@ import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
-export interface SavedFile { name: string; size: number; image?: boolean }
+export interface SavedFile { name: string; size: number; image?: boolean; createdAt?: number; modifiedAt?: number }
 export interface SavedLink { url: string; title: string }
 export interface SavedNote { id: number; text: string }
 export type SavedItem = SavedLink | SavedNote;
@@ -12,7 +12,8 @@ export const isLinkText = (value: string) => {
   try { const url = new URL(value.trim()); return url.protocol === 'http:' || url.protocol === 'https:'; } catch { return false; }
 };
 export interface FolderNode { path: string; depth: number }
-export interface StorageLocation { key: string; label: string; path: string }
+export interface FolderSizes { total: number; folders: Record<string, number> }
+export interface StorageLocation { key: string; label: string; path: string; relativePath?: string }
 export interface ServerSettings { uploadFolder: string; database: string; storageLocations?: StorageLocation[] }
 export interface UiState { tab?: 'files' | 'links' | 'notes'; folder?: string; view?: 'list' | 'tiles' }
 export interface SharedFolder { folder: string; images: SavedFile[]; files?: SavedFile[]; folders?: string[] }
@@ -74,6 +75,14 @@ export class DropfilesApi {
     return firstValueFrom(this.http.get<FolderNode[]>('/api/folders'));
   }
 
+  createFolder(name: string, parent = ''): Promise<{ name: string; path: string }> {
+    return this.post('/api/folders', { name, parent }, 'Could not create the folder.');
+  }
+
+  folderSizes(): Promise<FolderSizes> {
+    return firstValueFrom(this.http.get<FolderSizes>('/api/folder-sizes'));
+  }
+
   links(): Promise<SavedItem[]> {
     return firstValueFrom(this.http.get<SavedItem[]>('/api/links'));
   }
@@ -119,6 +128,14 @@ export class DropfilesApi {
     try {
       return await firstValueFrom(this.http.post('/api/download-zip', { folder, names }, { headers: uploadHeader, responseType: 'blob' }));
     } catch { throw new Error('Could not download the selected files.'); }
+  }
+
+  deleteFolder(folder: string, confirmation = ''): Promise<{ deleted?: boolean; requiresConfirmation?: boolean; fileCount?: number; confirmation?: string }> {
+    return this.post('/api/folder-delete', { folder, confirmation }, 'Could not delete the folder.');
+  }
+
+  renameFile(folder: string, name: string, newName: string): Promise<{ name: string }> {
+    return this.post('/api/rename', { folder, name, newName }, 'Could not rename the file.');
   }
 
   deleteFiles(folder: string, names: string[]): Promise<GroupResult> {
