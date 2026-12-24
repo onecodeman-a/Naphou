@@ -1,0 +1,129 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, writeFile, readdir, rename, rm, symlink } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { createProvider, parseMountInfo, mountFor, assertLocalMetadata } from './index.mjs';
+import { createProvider as createLocal } from '../../storage/local.mjs';
+import { filesystemProvider } from '../../storage/filesystem.mjs';
+import { storageError } from '../../storage/errors.mjs';
+
+async function fixture(t) {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'naphou-smb-'));
+  const root = path.join(temp, 'mount');
+  await mkdir(root);
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const mount = { id: '42', parent: '1', root: '/', mountPoint: root, options: ['rw'], type: 'cifs', source: '//fixture/share', superOptions: ['rw', 'vers=3.1.1'] };
+  let mounted = true;
+  const provider = createProvider({ id: 'nas', root, source: mount.source }, { inspect: async () => mounted ? [mount] : [], fdMountId: async () => mount.id });
+  return { temp, root, mount, provider, disconnect: () => { mounted = false; }, reconnect: () => { mounted = true; } };
+}
+async function bytes(result) {
+  const chunks = [];
+  for await (const chunk of result.stream) chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
+
+for (const type of ['local', 'smb']) test(`${type} plugin contract: streaming CRUD, duplicates, conflict safety, folders and cancellation`, async t => {
+  const fixtureData = await fixture(t);
+  const { root } = fixtureData;
+  const provider = type === 'smb' ? fixtureData.provider : createLocal({ root });
+  assert.equal(provider.apiVersion, 1);
+  assert.equal(provider.capabilities.crossProviderMove, false);
+  assert.equal((await provider.testConnection({ write: true })).status, 'ready');
+  const first = await provider.uploadStream('', 'sample.txt', Readable.from(['one', ' two']));
+  assert.deepEqual(first, { name: 'sample.txt', size: 7 });
+  assert.equal((await provider.uploadStream('', 'sample.txt', Readable.from(['duplicate']))).name, 'sample (1).txt');
+  assert.equal((await bytes(await provider.downloadStream('', 'sample.txt'))).toString(), 'one two');
+  assert.equal((await provider.stat('', 'sample.txt')).size, 7);
+  assert.deepEqual((await provider.list()).map(file => file.name), ['sample (1).txt', 'sample.txt']);
+  await assert.rejects(provider.rename('', 'sample.txt', 'sample (1).txt'), error => error.code === (type === 'smb' ? 'conflict' : 'EEXIST'));
+  await provider.rename('', 'sample.txt', 'renamed.txt');
+  assert.equal(await readFile(path.join(root, 'renamed.txt'), 'utf8'), 'one two');
+  assert.equal(await provider.move('', 'nested/child', 'renamed.txt'), 'renamed.txt');
+  assert.equal((await bytes(await provider.downloadStream('nested/child', 'renamed.txt'))).toString(), 'one two');
+  await provider.delete('nested/child', 'renamed.txt');
+  assert.deepEqual(await provider.list('nested/child'), []);
+  await assert.rejects(provider.uploadStream('../outside', 'x.txt', Readable.from(['no'])));
+  await assert.rejects(provider.uploadStream('', '.dropfiles-data.sqlite', Readable.from(['no'])));
+  const outside = path.join(fixtureData.temp, 'outside');
+  await mkdir(outside);
+  await writeFile(path.join(outside, 'secret.txt'), 'private fixture');
+  await symlink(outside, path.join(root, 'escape'), 'dir');
+  await assert.rejects(provider.downloadStream('escape', 'secret.txt'));
+  const controller = new AbortController();
+  const input = Readable.from((async function* () { yield 'partial'; controller.abort(); yield 'never published'; })());
+  await assert.rejects(provider.uploadStream('', 'cancelled.txt', input, { signal: controller.signal }));
+  await assert.rejects(provider.uploadStream('', 'too-large.txt', Readable.from(['12345']), { maxBytes: 4 }));
+  assert.ok(!(await readdir(root)).some(name => name.startsWith('.dropfiles-') || name === 'cancelled.txt' || name === 'too-large.txt'));
+});
+
+test('mount parser handles escaping, bind roots, stacked mounts and local SQLite protection', async () => {
+  const mounts = parseMountInfo('1 1 0:1 / / rw - ext4 /dev/root rw\n42 1 0:42 /folder /storage/my\\040nas rw shared:2 - cifs //fixture/share rw,vers=3.1.1\n43 42 0:1 / /storage/my\\040nas rw - ext4 /dev/local rw');
+  assert.equal(mounts[1].mountPoint, '/storage/my nas');
+  assert.equal(mounts[1].root, '/folder');
+  assert.equal(mountFor('/storage/my nas/sub', mounts).id, '43');
+  await assert.rejects(assertLocalMetadata('/storage/my nas', async () => mounts.slice(0, 2)), /local disk/);
+  await assertLocalMetadata('/local/database', async () => mounts);
+});
+
+test('SMB checks source, dialect, bind root, read-only state and mount ID; no production bypass', async t => {
+  const { provider, mount, root } = await fixture(t);
+  for (const change of [{ source: '//wrong/share' }, { type: 'ext4' }, { root: '/other' }, { superOptions: ['vers=2.1'] }]) {
+    const original = { ...mount };
+    Object.assign(mount, change);
+    await assert.rejects(provider.uploadStream('', 'blocked.txt', Readable.from(['no'])), error => error.code === 'mount-unavailable');
+    Object.assign(mount, original);
+  }
+  mount.options = ['ro'];
+  assert.equal((await provider.testConnection()).status, 'read-only');
+  await assert.rejects(provider.uploadStream('', 'blocked.txt', Readable.from(['no'])), error => error.code === 'read-only');
+  mount.options = ['rw'];
+  const changed = createProvider({ id: 'nas', root, source: mount.source }, { inspect: async () => [mount], fdMountId: async () => 'different' });
+  await assert.rejects(changed.list(), error => error.code === 'mount-unavailable');
+  assert.deepEqual(await readdir(root), []);
+  // The real inspector rejects an ordinary directory even though it exists.
+  const actual = createProvider({ id: 'nas', root, source: mount.source });
+  await assert.rejects(actual.list(), error => error.code === 'mount-unavailable');
+  await assert.rejects(actual.testConnection(), error => error.code === 'mount-unavailable');
+});
+
+test('disconnect never writes locally; pinned access survives a simulated mount-point replacement', async t => {
+  const { provider, root, disconnect, reconnect } = await fixture(t);
+  disconnect();
+  await assert.rejects(provider.uploadStream('', 'not-local.txt', Readable.from(['no'])), error => error.code === 'mount-unavailable');
+  assert.deepEqual(await readdir(root), []);
+  reconnect();
+  await provider.withAccess(async scoped => {
+    await rename(root, root + '-detached');
+    await mkdir(root); // Model the underlying empty local mount point becoming visible.
+    disconnect();
+    await scoped.uploadStream('', 'pinned.txt', Readable.from(['network fixture']));
+    assert.equal(await readFile(path.join(root + '-detached', 'pinned.txt'), 'utf8'), 'network fixture');
+    assert.deepEqual(await readdir(root), []);
+  }, { write: true });
+  await assert.rejects(provider.list(), error => error.code === 'mount-unavailable');
+});
+
+test('interrupted non-atomic publications stay hidden and cannot be downloaded as complete', async t => {
+  const { provider, root } = await fixture(t);
+  await writeFile(path.join(root, 'partial.txt'), 'partial');
+  await writeFile(path.join(root, '.dropfiles-pending-fixture'), JSON.stringify({ name: 'partial.txt' }));
+  await assert.rejects(provider.list(), error => error.code === 'pending-transfer');
+  await assert.rejects(provider.downloadStream('', 'partial.txt'), error => error.code === 'pending-transfer');
+  assert.equal(await readFile(path.join(root, 'partial.txt'), 'utf8'), 'partial'); // No destructive auto-repair.
+});
+
+test('quota/permission errors are typed; remote-operation concurrency is bounded', async t => {
+  assert.equal(storageError({ code: 'ENOSPC' }).status, 507);
+  assert.equal(storageError({ code: 'EDQUOT' }).status, 507);
+  assert.equal(storageError({ code: 'EACCES' }).status, 403);
+  const broken = filesystemProvider({ id: 'broken', type: 'smb', acquire: async () => { throw Object.assign(new Error('private path'), { code: 'EDQUOT' }); } });
+  await assert.rejects(broken.uploadStream('', 'x', Readable.from(['x'])));
+  const { provider } = await fixture(t);
+  await provider.withAccess(async () => provider.withAccess(async () => {
+    await assert.rejects(provider.list(), error => error.code === 'storage-busy');
+  }));
+  assert.deepEqual(await provider.list(), []);
+});

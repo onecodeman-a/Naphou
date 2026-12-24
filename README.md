@@ -88,6 +88,18 @@ The server defaults to port 8000; change it with `--port`. If you change the por
 
 The server keeps runtime metadata and app status in a SQLite database at `.dropfiles-data.sqlite` inside the configured upload folder (by default, `saved-files/`). It stores the admin credential, active sessions, saved notes and links, indexed file metadata (name, folder, size, image flag, timestamps), and app state such as the selected tab, open folder, and list/tile view. Uploaded files themselves remain on disk.
 
+## Storage plugins and SMB destinations
+
+Local disk is built in. Mounted SMB3 is a trusted server-side plugin under `plugins/smb/`, enabled only through an operator-managed configuration file and an explicit root allowlist. The browser can test connections, edit labels, enable/disable destinations and choose the upload default; it cannot install plugins, enter host paths or retrieve NAS credentials.
+
+Use the Files **Browse / upload destination** selector to select a NAS. Existing files remain on their original provider, and queued uploads cannot silently change destinations. A disconnected or unmounted NAS fails visibly; it never falls back to local writes. Existing local download/share URLs remain local, while NAS URLs carry provider identity.
+
+See [mounted SMB3 setup, safety and recovery](plugins/smb/README.md), [the example configuration](plugins/smb/mounts.example.json), and [the storage-plugin contract](storage/README.md). This is the host-mounted SMB MVP, not a direct SMB hostname/password client. Linux mount verification is required; NAS/Windows servers can supply the share.
+
+SQLite stays local. Optional `--data-dir` / `DATA_DIR` separates metadata from local uploads on fresh installs; existing installations retain the legacy location unless deliberately migrated. Selecting an empty metadata directory while legacy data exists is refused. Startup adds provider/file-ID/operation tables through additive migration 1, retaining existing notes, credentials, shares and the local file index. Back up before upgrading; automated migration/backup tooling and Docker packaging remain separate pending milestones.
+
+Synthetic tests pass, but no real NAS mount, container recreation, live outage/quota test or browser/mobile acceptance walkthrough has been performed. The full Phase 3 gate is not claimed passed.
+
 ## Development and tests
 
 ```sh
@@ -104,7 +116,7 @@ npm run dev
 
 This starts the backend on `http://127.0.0.1:8000` with Node's watch mode (restarting automatically when server files change) and the Angular dev server with live reload/HMR on `http://localhost:4200`. Open `http://localhost:4200`; `/api` requests are proxied to the backend automatically. Stop both processes with **Ctrl+C**.
 
-Frontend source and unit tests are in `src/`; Node backend integration and negative security tests are in `server.test.mjs` and `security.test.mjs`. `npm test` runs all suites using disposable data and synthetic bootstrap secrets. Build first on a clean checkout: backend tests need the generated Angular files. After changing the frontend for a regular server run, rebuild with `npm run build` before starting/restarting the Node.js server. The server serves the generated app from `dist/naphou/browser/`.
+Frontend source and unit tests are in `src/`; Node backend integration, security and storage tests are in `server.test.mjs`, `security.test.mjs`, `storage.test.mjs` and `plugins/smb/smb.test.mjs`. `npm test` runs all suites using disposable data and synthetic bootstrap secrets. Build first on a clean checkout: backend tests need the generated Angular files. After changing the frontend for a regular server run, rebuild with `npm run build` before starting/restarting the Node.js server. The server serves the generated app from `dist/naphou/browser/`.
 
 ## Features
 

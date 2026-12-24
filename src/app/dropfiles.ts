@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
-import { DropfilesApi, FolderNode, imageUrl, isLinkNote, isLinkText, SavedFile, SavedItem, SavedLink, SavedNote, StorageLocation, UiState } from './dropfiles-api';
+import { DropfilesApi, FolderNode, imageUrl, isLinkNote, isLinkText, SavedFile, SavedItem, SavedLink, SavedNote, StorageLocation, StorageProvider, UiState } from './dropfiles-api';
 import { AuthApi } from './auth-api';
 
 interface Entry {
@@ -64,6 +64,12 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly folderSizes = signal<{ total: number; folders: Record<string, number> }>({ total: 0, folders: {} });
   readonly expandedSizeFolders = signal(new Set<string>());
   readonly storageLocations = signal<StorageLocation[]>([]);
+  readonly providers = signal<StorageProvider[]>([{ id: 'local', type: 'local', label: 'Local disk', enabled: true, status: 'ready', message: '' }]);
+  readonly currentProvider = signal('local');
+  readonly providerConfigured = computed(() => this.providers().some(provider => provider.id === this.currentProvider()));
+  readonly defaultProvider = signal('local');
+  readonly providerBusy = signal(false);
+  readonly operationsNeedingReview = signal(0);
   readonly showFullStoragePaths = signal(false);
   readonly activeTab = signal<'files' | 'links' | 'settings'>('files');
   readonly viewMode = signal<'list' | 'tiles'>('list');
@@ -159,8 +165,10 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       else if (state.tab === 'notes') this.activeTab.set('links');
       if (state.view === 'list' || state.view === 'tiles') this.viewMode.set(state.view);
       if (typeof state.folder === 'string') this.currentFolder.set(state.folder);
+      if (typeof state.provider === 'string') { this.currentProvider.set(state.provider); this.api.provider = state.provider; }
     } catch { /* Keep defaults if saved app state is unavailable. */ }
     if (this.destroyed) return;
+    void this.refreshStorage();
     void this.loadSavedImages(this.currentFolder());
     void this.refreshFolderTree();
     void this.loadLinks();
@@ -207,6 +215,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       tab: overrides.tab ?? currentTab,
       folder: overrides.folder ?? this.currentFolder(),
       view: overrides.view ?? this.viewMode(),
+      provider: overrides.provider ?? this.currentProvider(),
     };
     if (!this.savingUiState) void this.flushUiState();
   }
@@ -264,7 +273,54 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     if (sizes.status === 'fulfilled') this.folderSizes.set(sizes.value);
   }
 
+  async refreshStorage() {
+    try {
+      const settings = await this.api.storage();
+      if (this.destroyed) return;
+      this.providers.set(settings.providers);
+      this.defaultProvider.set(settings.defaultProvider);
+      this.operationsNeedingReview.set(settings.operationsNeedingReview);
+    } catch { /* Existing local browsing remains usable if provider status cannot be refreshed. */ }
+  }
+
+  async chooseProvider(id: string) {
+    if (id === this.currentProvider() || this.busy() || this.loading() || this.pending()) return;
+    ++this.listingVersion;
+    for (const entry of this.entries()) this.release(entry);
+    this.entries.set([]); this.selected.set(new Set());
+    this.folderTree.set([]); this.folderSizes.set({ total: 0, folders: {} }); this.subfolders.set([]);
+    this.currentFolder.set(''); this.filePage.set(1); this.folder.set('Connecting to server…');
+    this.currentProvider.set(id); this.api.provider = id;
+    this.saveUiState();
+    await Promise.all([this.loadSavedImages(''), this.refreshFolderTree()]);
+  }
+
+  async updateProvider(id: string, settings: { label?: string; enabled?: boolean; makeDefault?: boolean }) {
+    if (this.providerBusy()) return;
+    this.providerBusy.set(true);
+    try {
+      const result = await this.api.updateStorage(id, settings);
+      this.providers.set(result.providers); this.defaultProvider.set(result.defaultProvider);
+      this.operationsNeedingReview.set(result.operationsNeedingReview);
+      this.notice.set({ text: 'Storage settings saved. Existing files remain on their original destination.', error: false });
+      if (settings.makeDefault && !this.pending()) await this.chooseProvider(id);
+    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not update storage.', error: true }); }
+    finally { this.providerBusy.set(false); }
+  }
+
+  async testProvider(id: string) {
+    if (this.providerBusy()) return;
+    this.providerBusy.set(true);
+    try {
+      const result = await this.api.testStorage(id);
+      this.notice.set({ text: result.message, error: result.status !== 'ready' });
+      await this.refreshStorage();
+    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not test storage.', error: true }); }
+    finally { this.providerBusy.set(false); }
+  }
+
   async openSettings() {
+    void this.refreshStorage();
     try {
       const [tree, settings, links, sizes] = await Promise.all([this.api.folderTree(), this.api.settings(), this.api.links(), this.api.folderSizes()]);
       this.folderTree.set(tree);
@@ -330,10 +386,10 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     this.busy.set(true);
     try {
       const result = await this.api.renameFile(this.currentFolder(), entry.savedName ?? entry.file.name, newName);
-      entry.file = { ...entry.file, name: result.name, image: /\.(apng|avif|bmp|gif|heic|heif|ico|jfif|jpe?g|png|svg|tiff?|webp)$/i.test(result.name) };
+      entry.file = { ...entry.file, name: result.name, size: entry.file.size, image: /\.(apng|avif|bmp|gif|heic|heif|ico|jfif|jpe?g|png|svg|tiff?|webp)$/i.test(result.name) };
       entry.savedName = result.name;
       if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
-      entry.previewUrl = entry.file.image ? imageUrl(result.name, this.currentFolder()) : undefined;
+      entry.previewUrl = entry.file.image ? imageUrl(result.name, this.currentFolder(), this.currentProvider()) : undefined;
       this.entries.update(items => [...items]);
       this.selected.update(items => new Set(items));
       dialog.close();
@@ -356,6 +412,8 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     const image = entry.file.image ?? /\.(apng|avif|bmp|gif|heic|heif|ico|jfif|jpe?g|png|svg|tiff?|webp)$/i.test(name);
     const params = new URLSearchParams({ name });
     if (this.currentFolder()) params.set('folder', this.currentFolder());
+    const provider = entry.file.provider ?? this.currentProvider();
+    if (provider !== 'local') params.set('provider', provider);
     return `/share/${image ? 'image' : 'file'}?${params}`;
   }
 
@@ -566,6 +624,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   }
 
   async loadSavedImages(destination = this.currentFolder()) {
+    const provider = this.currentProvider();
     const version = ++this.listingVersion;
     this.loading.set(true);
     try {
@@ -583,16 +642,16 @@ export class DropfilesComponent implements OnInit, OnDestroy {
         }
         const shown = new Set(entries.filter(entry => entry.saved).map(entry => entry.savedName ?? entry.file.name));
         return [...entries, ...(files ?? images).filter(file => !shown.has(file.name)).map(file => ({
-          file, saved: true, previewUrl: file.image === false ? undefined : imageUrl(file.name, destination),
+          file: { ...file, provider: file.provider ?? provider }, saved: true, previewUrl: file.image === false ? undefined : imageUrl(file.name, destination, file.provider ?? provider),
         }))];
       });
       if (changed) { this.selectAll(false); this.filePage.set(1); }
       this.setFilePage(this.filePage());
       void this.refreshShared(this.entries().filter(entry => entry.saved).map(entry => this.fileShareUrl(entry)));
-    } catch {
+    } catch (error) {
       if (this.destroyed || version !== this.listingVersion) return;
       if (this.folder() === 'Connecting to server…') this.folder.set('Unavailable');
-      this.notice.set({ text: 'Couldn’t load the root folder. Make sure the Dropfiles server is running, then refresh.', error: true });
+      this.notice.set({ text: error instanceof Error ? error.message : 'Couldn’t load the root folder. Make sure the Dropfiles server is running, then refresh.', error: true });
     } finally {
       if (version === this.listingVersion) this.loading.set(false);
     }
@@ -695,7 +754,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     if (chosen.length === 1) {
       const entry = chosen[0];
       const anchor = document.createElement('a');
-      anchor.href = this.api.downloadUrl(entry.savedName ?? entry.file.name, this.currentFolder());
+      anchor.href = this.api.downloadUrl(entry.savedName ?? entry.file.name, this.currentFolder(), entry.file.provider ?? this.currentProvider());
       anchor.download = entry.savedName ?? entry.file.name;
       anchor.click();
       return;
@@ -874,6 +933,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
           const name = result.name;
           entry.saved = true;
           entry.savedName = name;
+          entry.file = { ...entry.file, name: entry.file.name, size: entry.file.size, provider: result.provider ?? this.currentProvider(), id: result.id };
           this.entries.update(entries => [...entries]);
           saved++;
         } catch (error) {

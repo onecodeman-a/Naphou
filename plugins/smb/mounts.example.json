@@ -1,0 +1,9 @@
+[
+  {
+    "id": "nas",
+    "label": "Home NAS",
+    "root": "/storage/nas",
+    "source": "//NAS_HOST/Naphou",
+    "mountRoot": "/"
+  }
+]

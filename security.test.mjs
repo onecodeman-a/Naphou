@@ -22,7 +22,7 @@ async function fixture(t, overrides = {}, prepare) {
   const secret = path.join(temp, 'admin.secret');
   await writeFile(secret, initialPassword + '\n', { mode: 0o600 });
   const env = { ...process.env };
-  for (const key of ['ADMIN_PASSWORD_FILE', 'REQUIRE_HTTPS', 'PUBLIC_BASE_URL', 'TRUSTED_PROXY', 'TRUSTED_ORIGINS', 'PUBLIC_SHARING_ENABLED']) delete env[key];
+  for (const key of ['ADMIN_PASSWORD_FILE', 'REQUIRE_HTTPS', 'PUBLIC_BASE_URL', 'TRUSTED_PROXY', 'TRUSTED_ORIGINS', 'PUBLIC_SHARING_ENABLED', 'DATA_DIR', 'SMB_MOUNTS_FILE', 'ALLOWED_STORAGE_ROOTS']) delete env[key];
   Object.assign(env, { ADMIN_PASSWORD_FILE: secret }, overrides);
   if (prepare) await prepare({ temp, folder, secret });
   const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--bind', '127.0.0.1', '--port', '0', '--folder', folder], { cwd: ROOT, env });

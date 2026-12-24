@@ -15,7 +15,7 @@ const headers = { 'X-Dropfiles-Upload': '1', 'Content-Type': 'application/json' 
 const bootstrapPassword = 'synthetic-bootstrap-password';
 async function fixtureEnv(temp, overrides = {}) {
   const env = { ...process.env };
-  for (const name of ['ADMIN_PASSWORD_FILE', 'REQUIRE_HTTPS', 'PUBLIC_BASE_URL', 'TRUSTED_PROXY', 'TRUSTED_ORIGINS', 'PUBLIC_SHARING_ENABLED']) delete env[name];
+  for (const name of ['ADMIN_PASSWORD_FILE', 'REQUIRE_HTTPS', 'PUBLIC_BASE_URL', 'TRUSTED_PROXY', 'TRUSTED_ORIGINS', 'PUBLIC_SHARING_ENABLED', 'DATA_DIR', 'SMB_MOUNTS_FILE', 'ALLOWED_STORAGE_ROOTS']) delete env[name];
   const secret = path.join(temp, 'admin.secret');
   await writeFile(secret, bootstrapPassword + '\n', { mode: 0o600 });
   return { ...env, ADMIN_PASSWORD_FILE: secret, ...overrides };

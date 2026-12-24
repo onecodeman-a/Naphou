@@ -2,7 +2,7 @@ import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
-export interface SavedFile { name: string; size: number; image?: boolean; createdAt?: number; modifiedAt?: number }
+export interface SavedFile { id?: string; provider?: string; name: string; size: number; image?: boolean; createdAt?: number; modifiedAt?: number }
 export interface SavedLink { url: string; title: string }
 export interface SavedNote { id: number; text: string }
 export type SavedItem = SavedLink | SavedNote;
@@ -15,18 +15,21 @@ export interface FolderNode { path: string; depth: number }
 export interface FolderSizes { total: number; folders: Record<string, number> }
 export interface StorageLocation { key: string; label: string; path: string; relativePath?: string }
 export interface ServerSettings { uploadFolder: string; database: string; storageLocations?: StorageLocation[] }
-export interface UiState { tab?: 'files' | 'links' | 'notes'; folder?: string; view?: 'list' | 'tiles' }
+export interface UiState { tab?: 'files' | 'links' | 'notes'; folder?: string; view?: 'list' | 'tiles'; provider?: string }
+export interface StorageProvider { id: string; type: string; label: string; enabled: boolean; status: string; message: string }
+export interface StorageSettings { plugins: { type: string; name: string; apiVersion: number }[]; providers: StorageProvider[]; defaultProvider: string; operationsNeedingReview: number }
 export interface SharedFolder { folder: string; images: SavedFile[]; files?: SavedFile[]; folders?: string[] }
 export interface GroupResult { moved: string[]; failed: string[] }
-export interface UploadResult { name: string }
+export interface UploadResult { name: string; provider?: string; id?: string }
 
-const endpoint = (path: 'files' | 'image' | 'images' | 'download', name: string, folder = '') => {
+const providerRoute = (route: string, provider: string, explicit = false) => provider === 'local' && !explicit ? route : `${route}${route.includes('?') ? '&' : '?'}provider=${encodeURIComponent(provider)}`;
+const endpoint = (path: 'files' | 'image' | 'images' | 'download', name: string, folder = '', provider = 'local') => {
   const params = new URLSearchParams();
   if (name) params.set('name', name);
   if (folder) params.set('folder', folder);
-  return `/api/${path}${params.size ? `?${params}` : ''}`;
+  return providerRoute(`/api/${path}${params.size ? `?${params}` : ''}`, provider);
 };
-export const imageUrl = (name: string, folder = '') => endpoint('image', name, folder);
+export const imageUrl = (name: string, folder = '', provider = 'local') => endpoint('image', name, folder, provider);
 const uploadHeader = { 'X-Dropfiles-Upload': '1' };
 
 function serverError(error: unknown, fallback: string) {
@@ -37,6 +40,15 @@ function serverError(error: unknown, fallback: string) {
 @Injectable({ providedIn: 'root' })
 export class DropfilesApi {
   private readonly http = inject(HttpClient);
+  provider = 'local';
+
+  storage(): Promise<StorageSettings> { return firstValueFrom(this.http.get<StorageSettings>('/api/storage')); }
+  updateStorage(id: string, settings: { label?: string; enabled?: boolean; makeDefault?: boolean }): Promise<StorageSettings> {
+    return this.post('/api/storage', { id, action: 'update', ...settings }, 'Could not update storage settings.');
+  }
+  testStorage(id: string): Promise<{ status: string; message: string }> {
+    return this.post('/api/storage', { id, action: 'test' }, 'Could not test storage.');
+  }
 
   private async post<T>(url: string, body: unknown, fallback: string): Promise<T> {
     try {
@@ -45,7 +57,8 @@ export class DropfilesApi {
   }
 
   images(folder = ''): Promise<SharedFolder> {
-    return firstValueFrom(this.http.get<SharedFolder>(endpoint('images', '', folder)));
+    return firstValueFrom(this.http.get<SharedFolder>(endpoint('images', '', folder, this.provider)))
+      .catch(error => { throw serverError(error, 'Could not load the selected storage destination.'); });
   }
 
   settings(): Promise<ServerSettings> {
@@ -72,15 +85,15 @@ export class DropfilesApi {
   }
 
   folderTree(): Promise<FolderNode[]> {
-    return firstValueFrom(this.http.get<FolderNode[]>('/api/folders'));
+    return firstValueFrom(this.http.get<FolderNode[]>(providerRoute('/api/folders', this.provider)));
   }
 
   createFolder(name: string, parent = ''): Promise<{ name: string; path: string }> {
-    return this.post('/api/folders', { name, parent }, 'Could not create the folder.');
+    return this.post(providerRoute('/api/folders', this.provider), { name, parent }, 'Could not create the folder.');
   }
 
   folderSizes(): Promise<FolderSizes> {
-    return firstValueFrom(this.http.get<FolderSizes>('/api/folder-sizes'));
+    return firstValueFrom(this.http.get<FolderSizes>(providerRoute('/api/folder-sizes', this.provider)));
   }
 
   links(): Promise<SavedItem[]> {
@@ -114,7 +127,7 @@ export class DropfilesApi {
 
   async upload(file: File, folder = ''): Promise<UploadResult> {
     try {
-      return await firstValueFrom(this.http.post<UploadResult>(endpoint('files', file.name, folder), file, {
+      return await firstValueFrom(this.http.post<UploadResult>(providerRoute(endpoint('files', file.name, folder), this.provider, true), file, {
         headers: { ...uploadHeader, 'Content-Type': 'application/octet-stream' },
       }));
     } catch (error) {
@@ -122,27 +135,27 @@ export class DropfilesApi {
     }
   }
 
-  downloadUrl(name: string, folder = ''): string { return endpoint('download', name, folder); }
+  downloadUrl(name: string, folder = '', provider = this.provider): string { return endpoint('download', name, folder, provider); }
 
   async downloadZip(folder: string, names: string[]): Promise<Blob> {
     try {
-      return await firstValueFrom(this.http.post('/api/download-zip', { folder, names }, { headers: uploadHeader, responseType: 'blob' }));
+      return await firstValueFrom(this.http.post(providerRoute('/api/download-zip', this.provider), { folder, names }, { headers: uploadHeader, responseType: 'blob' }));
     } catch { throw new Error('Could not download the selected files.'); }
   }
 
   deleteFolder(folder: string, confirmation = ''): Promise<{ deleted?: boolean; requiresConfirmation?: boolean; fileCount?: number; confirmation?: string }> {
-    return this.post('/api/folder-delete', { folder, confirmation }, 'Could not delete the folder.');
+    return this.post(providerRoute('/api/folder-delete', this.provider), { folder, confirmation }, 'Could not delete the folder.');
   }
 
   renameFile(folder: string, name: string, newName: string): Promise<{ name: string }> {
-    return this.post('/api/rename', { folder, name, newName }, 'Could not rename the file.');
+    return this.post(providerRoute('/api/rename', this.provider), { folder, name, newName }, 'Could not rename the file.');
   }
 
   deleteFiles(folder: string, names: string[]): Promise<GroupResult> {
-    return this.post('/api/delete', { folder, names }, 'Could not delete selected files.');
+    return this.post(providerRoute('/api/delete', this.provider), { folder, names }, 'Could not delete selected files.');
   }
 
   group(source: string, target: string, names: string[]): Promise<GroupResult> {
-    return this.post('/api/group', { source, target, names }, 'Could not move the selected files.');
+    return this.post(providerRoute('/api/group', this.provider), { source, target, names }, 'Could not move the selected files.');
   }
 }

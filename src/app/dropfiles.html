@@ -46,10 +46,42 @@
       <button type="button" [class.active]="activeTab() === 'files'" (click)="setTab('files')">Files</button>
       <button type="button" [class.active]="activeTab() === 'links'" (click)="setTab('links')">Notes</button>
     </nav>
+    @if (activeTab() === 'files') {
+      <section class="storage-picker" aria-label="Storage destination">
+        <label>Browse / upload destination
+          <select aria-label="Storage destination" [value]="currentProvider()" [disabled]="busy() || loading() || pending() > 0" (change)="chooseProvider($any($event.target).value)">
+            @if (!providerConfigured()) { <option [value]="currentProvider()" [selected]="true" disabled>Unavailable destination ({{ currentProvider() }})</option> }
+            @for (provider of providers(); track provider.id) {
+              <option [value]="provider.id" [selected]="provider.id === currentProvider()" [disabled]="!provider.enabled">{{ provider.label }}{{ provider.status === 'ready' ? '' : ' (' + provider.status + ')' }}</option>
+            }
+          </select>
+        </label>
+        <p>New uploads go to this destination. Changing it does not move existing files.</p>
+        @if (pending()) { <p>Save or remove queued files before switching destinations.</p> }
+      </section>
+    }
     @if (activeTab() === 'settings') {
       <section class="settings-panel" aria-labelledby="settings-title">
         <h1 id="settings-title">Settings</h1>
-        <p class="settings-intro">App overview and server storage locations.</p>
+        <p class="settings-intro">App overview and operator-configured storage plugins.</p>
+        <h2>Storage destinations</h2>
+        <p>Local disk is built in. SMB destinations are registered by the server operator; credentials and mount paths are not sent here.</p>
+        @if (operationsNeedingReview()) { <p role="alert">{{ operationsNeedingReview() }} interrupted or failed storage requests need operator inspection. No automatic repair or deletion was performed.</p> }
+        <div class="storage-providers">
+          @for (provider of providers(); track provider.id) {
+            <article class="storage-provider">
+              <h3>{{ provider.label }} <small>({{ provider.type }})</small></h3>
+              <p role="status">{{ provider.status }} — {{ provider.message }}</p>
+              <label>Display label <input #providerLabel [value]="provider.label" maxlength="80" [disabled]="providerBusy()"></label>
+              <div class="provider-actions">
+                <button type="button" class="button" [disabled]="providerBusy()" (click)="updateProvider(provider.id, { label: providerLabel.value })">Save label</button>
+                <button type="button" class="button" [disabled]="providerBusy()" (click)="testProvider(provider.id)">Test connection</button>
+                <button type="button" class="button" [disabled]="providerBusy() || provider.id === defaultProvider()" (click)="updateProvider(provider.id, { enabled: !provider.enabled })">{{ provider.enabled ? 'Disable' : 'Enable' }}</button>
+                <button type="button" class="button" [disabled]="providerBusy() || !provider.enabled || provider.id === defaultProvider()" (click)="updateProvider(provider.id, { makeDefault: true })">{{ provider.id === defaultProvider() ? 'Default upload destination' : 'Make upload default' }}</button>
+              </div>
+            </article>
+          }
+        </div>
         <h2>App stats</h2>
         <div class="stats-grid">
           <div class="stat-card"><strong>{{ entries().length }}</strong><span>Files in current folder</span></div>
@@ -244,7 +276,7 @@
         <small>Files you drop will show up here.</small>
       </div>
       <ul id="file-list" [class.tiles]="viewMode() === 'tiles'" [hidden]="!entries().length">
-        @for (entry of visibleEntries(); track entry) {
+        @for (entry of visibleEntries(); track entry.file.id ?? entry) {
           <li class="file-row">
             @if (entry.saved) {
               <input #selectedFile type="checkbox" [disabled]="busy() || loading()"
@@ -265,7 +297,7 @@
             <div class="file-actions">
               @if (entry.saved) {
                 <button class="icon-button" type="button" [attr.data-tooltip]="isShared(fileShareUrl(entry)) ? 'Shared link enabled' : 'Share'" [attr.aria-label]="(isShared(fileShareUrl(entry)) ? 'Shared link enabled for ' : 'Share ') + (entry.savedName ?? entry.file.name)" (click)="openShare(fileShareUrl(entry), shareDialog)"><svg><use [attr.href]="isShared(fileShareUrl(entry)) ? '#shared' : '#share'"/></svg></button>
-                <a class="icon-button download-icon" [href]="api.downloadUrl(entry.savedName ?? entry.file.name, currentFolder())" [attr.download]="entry.savedName ?? entry.file.name" [attr.aria-label]="'Download ' + (entry.savedName ?? entry.file.name)" [attr.data-tooltip]="'Download ' + (entry.savedName ?? entry.file.name)"><svg><use href="#download"/></svg></a>
+                <a class="icon-button download-icon" [href]="api.downloadUrl(entry.savedName ?? entry.file.name, currentFolder(), entry.file.provider ?? currentProvider())" [attr.download]="entry.savedName ?? entry.file.name" [attr.aria-label]="'Download ' + (entry.savedName ?? entry.file.name)" [attr.data-tooltip]="'Download ' + (entry.savedName ?? entry.file.name)"><svg><use href="#download"/></svg></a>
                 <span class="saved saved-icon" role="img" aria-label="Saved" data-tooltip="Saved"><svg><use href="#check"/></svg></span>
                 <button type="button" class="icon-button" [disabled]="busy() || loading()" [attr.aria-label]="'Rename ' + (entry.savedName ?? entry.file.name)" [attr.data-tooltip]="'Rename ' + (entry.savedName ?? entry.file.name)" (click)="startRename(entry, renameDialog)"><svg><use href="#rename"/></svg></button>
               }

@@ -8,6 +8,9 @@
 
 /coverage/
 
+# Local implementation planning and progress documents.
+/local-planning/
+
 # Deployment secrets (keep example templates trackable).
 .env
 .env.*

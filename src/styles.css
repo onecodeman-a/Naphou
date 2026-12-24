@@ -277,3 +277,11 @@ footer { padding: 18px 0 22px; display: flex; justify-content: center; align-ite
   .link-form textarea { flex-basis: 100%; }
   .destination[aria-labelledby='notes-title'] .tile { display: none; }
 }
+
+.storage-picker, .storage-provider { padding: 16px; margin: 12px 0; border: 1px solid #dfe4ec; border-radius: 12px; background: #fff; }
+.storage-picker label, .storage-provider label { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-weight: 600; }
+.storage-picker select, .storage-provider input { max-width: 100%; min-width: 0; padding: 8px; border: 1px solid #b9c4d4; border-radius: 6px; font: inherit; }
+.storage-picker p, .storage-provider p { margin: 8px 0; overflow-wrap: anywhere; }
+.provider-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.storage-provider h3 { margin-top: 0; }
+.storage-provider small { font-weight: normal; }

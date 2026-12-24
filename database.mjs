@@ -10,7 +10,7 @@ export const databasePath = folder => path.join(folder, DATABASE_FILENAME);
 const now = () => new Date().toISOString();
 const sessionHash = token => createHash('sha256').update(token).digest('hex');
 
-export function openDatabase(folder, { initialPassword, passwordFile = process.env.ADMIN_PASSWORD_FILE } = {}) {
+export function openDatabase(folder, { initialPassword, passwordFile = process.env.ADMIN_PASSWORD_FILE, forbiddenSecretRoots = [] } = {}) {
   const file = databasePath(folder);
   const sqlite = new DatabaseSync(file);
   try { chmodSync(file, 0o600); } catch { /* Best effort on platforms without POSIX modes. */ }
@@ -126,10 +126,11 @@ export function openDatabase(folder, { initialPassword, passwordFile = process.e
     let password = initialPassword;
     if (password === undefined && passwordFile) {
       const secret = realpathSync(passwordFile);
-      const root = realpathSync(folder);
-      const relative = path.relative(root, secret);
-      if (relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))) {
-        throw new Error('ADMIN_PASSWORD_FILE must be outside the upload folder.');
+      for (const directory of [folder, ...forbiddenSecretRoots]) {
+        const relative = path.relative(realpathSync(directory), secret);
+        if (relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))) {
+          throw new Error('ADMIN_PASSWORD_FILE must be outside upload and metadata folders.');
+        }
       }
       const info = statSync(secret);
       if (!info.isFile() || info.size > 4096) throw new Error('Invalid ADMIN_PASSWORD_FILE.');

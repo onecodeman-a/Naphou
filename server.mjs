@@ -1,17 +1,26 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import { createReadStream, constants as fsConstants } from 'node:fs';
-import { access, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
+import { access, lstat, mkdir, readdir, readFile, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { AuthService } from './auth-service.mjs';
-import { openDatabase } from './database.mjs';
-import { pipeline } from 'node:stream/promises';
-import { Transform } from 'node:stream';
+import { openDatabase, databasePath } from './database.mjs';
 import { fileURLToPath } from 'node:url';
 import { crc32 } from 'node:zlib';
 import { verifyPassword } from './auth.mjs';
 import { securityConfig, requestIsHttps, validMutation, securityHeaders } from './security.mjs';
+import { createRegistry, storageConfiguration, currentStorage, validProviderId } from './storage/registry.mjs';
+import { assertLocalMetadata } from './plugins/smb/index.mjs';
+import { StorageError, storageError } from './storage/errors.mjs';
+import { validName, validFolderName, folderPath } from './storage/filesystem.mjs';
+
+const storageRoot = () => currentStorage()?.root ?? rootFolder;
+const fileDb = () => storageRegistry.metadata.forProvider(currentStorage()?.id ?? 'local');
+const storageFailure = (res, err, status, message) => {
+  if (currentStorage()?.type === 'smb' || err instanceof StorageError) {
+    const safe = storageError(err); error(res, safe.status, safe.message);
+  } else error(res, status, message);
+};
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const BROWSER = path.join(ROOT, 'dist', 'naphou', 'browser');
@@ -26,13 +35,6 @@ const IMAGE_TYPES = new Map([
 ]);
 const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/index.html', ['index.html', 'text/html; charset=utf-8']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
-function validName(name) {
-  return typeof name === 'string' && name.length > 0 && name !== '.' && name !== '..' && !name.startsWith('.') &&
-    Buffer.byteLength(name, 'utf8') <= 255 && !/[\/\\\x00-\x1f\x7f-\x9f\uD800-\uDFFF]/u.test(name);
-}
-function validFolderName(name) {
-  return typeof name === 'string' && name.split('/').every(validName);
-}
 function send(res, status, body, kind = 'application/json; charset=utf-8', extra = {}) {
   const bytes = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
   res.writeHead(status, { 'Content-Type': kind, 'Content-Length': bytes.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin', ...extra });
@@ -46,24 +48,21 @@ async function filePathFor(root, folder, name) {
   return path.join(await folderPath(root, folder), name);
 }
 async function streamFile(res, file, contentType, downloadName) {
-  const handle = await open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
-  try {
-    const info = await handle.stat();
-    if (!info.isFile()) throw new Error('invalid-folder');
-    res.writeHead(200, {
-      'Content-Type': contentType, 'Content-Length': info.size,
-      ...(downloadName ? { 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(downloadName)}` }
-        : { 'Content-Security-Policy': "sandbox; default-src 'none'; frame-ancestors 'none'" }),
-    });
-    const stream = handle.createReadStream();
-    stream.on('error', () => res.destroy());
-    res.once('close', () => stream.destroy());
-    stream.pipe(res);
-  } catch (error) { await handle.close(); throw error; }
+  const relative = path.relative(storageRoot(), path.dirname(file)).split(path.sep).join('/');
+  const { stream, size } = await currentStorage().downloadStream(relative, path.basename(file));
+  res.writeHead(200, {
+    'Content-Type': contentType, 'Content-Length': size,
+    ...(downloadName ? { 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(downloadName)}` }
+      : { 'Content-Security-Policy': "sandbox; default-src 'none'; frame-ancestors 'none'" }),
+  });
+  stream.on('error', () => res.destroy());
+  res.once('close', () => stream.destroy());
+  stream.pipe(res);
 }
 async function checkRegularNoLink(file) {
-  const relative = path.relative(rootFolder, path.dirname(file));
-  await folderPath(rootFolder, relative.split(path.sep).join('/'));
+  const root = storageRoot();
+  const relative = path.relative(root, path.dirname(file));
+  await folderPath(root, relative.split(path.sep).join('/'));
   const info = await lstat(file);
   return info.isFile() && !info.isSymbolicLink();
 }
@@ -79,40 +78,11 @@ async function readJsonBody(req, limit = MAX_JSON) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('invalid-body');
   return body;
 }
-async function folderPath(root, name = '', create = false) {
-  if (name && !validFolderName(name)) throw new Error('invalid-folder');
-  let target = root;
-  for (const segment of name ? name.split('/') : []) {
-    target = path.join(target, segment);
-    if (create) {
-      try { await mkdir(target); } catch (err) { if (err.code !== 'EEXIST') throw err; }
-    }
-    const info = await lstat(target);
-    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('invalid-folder');
-  }
-  return target;
-}
-async function uniqueLink(source, directory, name) {
-  const extension = path.extname(name);
-  const stem = name.slice(0, name.length - extension.length);
-  for (let number = 0; number < 10000; number++) {
-    let candidate = name;
-    if (number) {
-      let suffix = ` (${number})${extension}`;
-      if (Buffer.byteLength(suffix) >= 255) suffix = ` (${number})`;
-      let prefix = stem;
-      while (Buffer.byteLength(prefix + suffix) > 255) prefix = [...prefix].slice(0, -1).join('');
-      candidate = prefix + suffix;
-    }
-    try { await link(source, path.join(directory, candidate)); return candidate; }
-    catch (err) { if (err.code !== 'EEXIST') throw err; }
-  }
-  throw new Error('too-many-files');
-}
 async function countRegularFiles(directory) {
+  currentStorage()?.signal?.throwIfAborted();
   let count = 0;
   let children;
-  try { children = await readdir(directory, { withFileTypes: true }); } catch { return 0; }
+  try { children = await readdir(directory, { withFileTypes: true }); } catch (err) { if (currentStorage()?.type === 'smb') throw err; return 0; }
   for (const child of children) {
     if (!validName(child.name) || child.isSymbolicLink()) continue;
     const target = path.join(directory, child.name);
@@ -120,14 +90,15 @@ async function countRegularFiles(directory) {
       const info = await lstat(target);
       if (info.isFile() && !info.isSymbolicLink()) count++;
       else if (info.isDirectory() && !info.isSymbolicLink()) count += await countRegularFiles(target);
-    } catch { /* Ignore entries removed while counting. */ }
+    } catch (err) { if (currentStorage()?.type === 'smb') throw err; /* Local entries may have been removed. */ }
   }
   return count;
 }
 async function folderSize(directory) {
+  currentStorage()?.signal?.throwIfAborted();
   let total = 0;
   let children;
-  try { children = await readdir(directory, { withFileTypes: true }); } catch { return 0; }
+  try { children = await readdir(directory, { withFileTypes: true }); } catch (err) { if (currentStorage()?.type === 'smb') throw err; return 0; }
   for (const child of children) {
     if (!validName(child.name) || child.isSymbolicLink()) continue;
     try {
@@ -135,11 +106,12 @@ async function folderSize(directory) {
       const info = await lstat(absolute);
       if (info.isFile() && !info.isSymbolicLink()) total += info.size;
       else if (info.isDirectory() && !info.isSymbolicLink()) total += await folderSize(absolute);
-    } catch { /* Ignore files removed during traversal. */ }
+    } catch (err) { if (currentStorage()?.type === 'smb') throw err; }
   }
   return total;
 }
 async function listFolders(root, output = [], prefix = '', depth = 0) {
+  currentStorage()?.signal?.throwIfAborted();
   if (depth > 20 || output.length >= 2000) return output;
   const children = await readdir(path.join(root, prefix), { withFileTypes: true });
   const names = children.filter(d => d.isDirectory() && !d.isSymbolicLink() && validName(d.name)).map(d => d.name).sort((a,b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
@@ -152,7 +124,7 @@ async function listFolders(root, output = [], prefix = '', depth = 0) {
       if (!info.isDirectory() || info.isSymbolicLink()) continue;
       output.push({ path: childPath, depth });
       await listFolders(root, output, childPath, depth + 1);
-    } catch { /* Ignore folders removed during traversal. */ }
+    } catch (err) { if (currentStorage()?.type === 'smb') throw err; }
   }
   return output;
 }
@@ -210,9 +182,10 @@ function redirectToLogin(res, pathname, search = '') {
   res.writeHead(302, { Location: `/?next=${encodeURIComponent(next)}`, 'Cache-Control': 'no-store', 'Content-Length': 0 });
   res.end();
 }
-function sharePathForFile(kind, name, folder = '') {
+function sharePathForFile(kind, name, folder = '', provider = currentStorage()?.id ?? 'local') {
   const params = new URLSearchParams({ name });
   if (folder) params.set('folder', folder);
+  if (provider !== 'local') params.set('provider', provider);
   return `/share/${kind}?${params}`;
 }
 function sharePathForNote(id) {
@@ -227,7 +200,9 @@ function canonicalSharePath(pathname, searchParams) {
     const name = searchParams.get('name') ?? '';
     const folder = searchParams.get('folder') ?? '';
     if (!validName(name) || (folder && !validFolderName(folder))) return null;
-    return sharePathForFile(pathname.slice('/share/'.length), name, folder);
+    const provider = searchParams.get('provider') ?? 'local';
+    if (!validProviderId(provider)) return null;
+    return sharePathForFile(pathname.slice('/share/'.length), name, folder, provider);
   }
   if (pathname === '/share/note') {
     const id = Number(searchParams.get('id'));
@@ -257,10 +232,15 @@ async function shareTargetFor(pathname, searchParams) {
     const folder = searchParams.get('folder') ?? '';
     const key = canonicalSharePath(pathname, searchParams);
     if (!key) return null;
-    const file = await filePathFor(rootFolder, folder, name);
-    if (!file || (pathname === '/share/image' && !IMAGE_TYPES.has(path.extname(name).toLowerCase()))) return null;
-    if (!(await checkRegularNoLink(file))) return null;
-    return { kind: pathname.slice('/share/'.length), key, file, name };
+    const provider = searchParams.get('provider') ?? 'local';
+    const resolve = async () => {
+      const file = await filePathFor(storageRoot(), folder, name);
+      if (!file || (pathname === '/share/image' && !IMAGE_TYPES.has(path.extname(name).toLowerCase()))) return null;
+      if (!(await checkRegularNoLink(file))) return null;
+      await currentStorage().stat(folder, name); // Reject incomplete/non-atomic SMB publications.
+      return { kind: pathname.slice('/share/'.length), key, file, name };
+    };
+    return currentStorage()?.id === provider ? resolve() : storageRegistry.withProvider(provider, resolve);
   }
   if (pathname === '/share/note') {
     const key = canonicalSharePath(pathname, searchParams);
@@ -388,7 +368,19 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Port m
 if (bind === '0.0.0.0' || bind === '::') throw new Error('Provide a specific IPv4 address, not 0.0.0.0.');
 await mkdir(folder, { recursive: true });
 const rootFolder = await realpath(folder);
-const db = openDatabase(rootFolder);
+const dataFolder = path.resolve(option('--data-dir', process.env.DATA_DIR || rootFolder));
+await mkdir(dataFolder, { recursive: true });
+const dataRoot = await realpath(dataFolder);
+if (dataRoot !== rootFolder && dataRoot.startsWith(rootFolder + path.sep)) throw new Error('DATA_DIR must be outside upload storage.');
+await assertLocalMetadata(dataRoot);
+await assertLocalMetadata(rootFolder);
+if (dataRoot !== rootFolder && await access(databasePath(rootFolder)).then(() => true, () => false) &&
+    !await access(databasePath(dataRoot)).then(() => true, () => false)) {
+  throw new Error('Legacy metadata exists in the upload folder. Stop the app and copy/verify it before selecting a new DATA_DIR; no empty database was created.');
+}
+const db = openDatabase(dataRoot, { forbiddenSecretRoots: [rootFolder] });
+const mounts = await storageConfiguration(process.env, { localRoot: rootFolder, dataRoot });
+const storageRegistry = createRegistry({ db, localRoot: rootFolder, mounts });
 const auth = new AuthService();
 await auth.initialize(db, { secureCookies: security.requireHttps });
 if (security.requireHttps && verifyPassword('naphou', db.ensureAuthRecord())) {
@@ -428,6 +420,43 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
     if (await auth.handle(req, res, pathname, json, error)) return;
     const signedIn = auth.authenticated(req);
     const needsPasswordChange = auth.mustChange(req);
+    // Authorization precedes mount access, including the anonymous legacy share exception.
+    if (pathname.startsWith('/share/')) {
+      if (req.method !== 'GET') { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); req.resume(); return; }
+      const key = canonicalSharePath(pathname, url.searchParams);
+      if (!(security.publicSharing && key && db.isShared(key)) && (!signedIn || needsPasswordChange)) {
+        redirectToLogin(res, pathname, url.search); return;
+      }
+    }
+    if (pathname.startsWith('/api/') && (!signedIn || needsPasswordChange)) {
+      if (req.method === 'GET' && ['/api/image', '/api/download'].includes(pathname)) redirectToLogin(res, pathname, url.search);
+      else error(res, 401, signedIn ? 'Change your password before continuing.' : 'Sign in to continue.');
+      return;
+    }
+    if (pathname === '/api/storage' && req.method === 'GET') { json(res, 200, await storageRegistry.settings()); return; }
+    if (pathname === '/api/storage' && req.method === 'POST') {
+      if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'A storage settings header is required.'); req.resume(); return; }
+      let input;
+      try { input = await readJsonBody(req, 16 * 1024); } catch { error(res, 400, 'Invalid storage settings.'); return; }
+      json(res, 200, await storageRegistry.update(input)); return;
+    }
+    const fileRoutes = new Set(['/api/files', '/api/images', '/api/image', '/api/download', '/api/download-zip', '/api/folders', '/api/folder-sizes', '/api/folder-delete', '/api/group', '/api/delete', '/api/rename', '/share/file', '/share/image']);
+    const dispatch = async action => {
+      if (!fileRoutes.has(pathname)) return action();
+      const provider = url.searchParams.get('provider') ?? (pathname === '/api/files' && req.method === 'POST' ? storageRegistry.defaultProvider() : 'local');
+      const mutating = req.method === 'POST' && pathname !== '/api/download-zip';
+      const controller = new AbortController();
+      req.once('aborted', () => controller.abort());
+      res.once('close', () => { if (!res.writableFinished) controller.abort(); });
+      return storageRegistry.withProvider(provider, async () => {
+        const operation = mutating ? storageRegistry.metadata.beginOperation(provider, pathname, Object.fromEntries(url.searchParams)) : null;
+        try {
+          await action();
+          if (operation) storageRegistry.metadata.finishOperation(operation, res.storageNeedsReview || res.statusCode >= 500 ? 'needs-review' : res.statusCode >= 400 ? 'failed' : 'complete');
+        } catch (err) { if (operation) storageRegistry.metadata.finishOperation(operation, 'needs-review'); throw err; }
+      }, { write: mutating, signal: controller.signal });
+    };
+    await dispatch(async () => {
     if (pathname.startsWith('/share/')) {
       if (req.method !== 'GET') { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
       const shareKey = canonicalSharePath(pathname, url.searchParams);
@@ -480,8 +509,16 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
     if (req.method === 'GET' && pathname === '/api/share') {
       const parsed = parseShareKey(url.searchParams.get('key') ?? '');
       if (!parsed) { error(res, 400, 'Enter a valid share link.'); return; }
-      const target = await shareTargetFor(parsed.pathname, parsed.searchParams);
-      if (!target) { error(res, 404, 'That item is not available.'); return; }
+      const provider = parsed.searchParams.get('provider') ?? 'local';
+      if (provider !== 'local' && ['/share/file', '/share/image'].includes(parsed.pathname)) {
+        // Cached identity/flags allow inspection and revocation during a NAS outage,
+        // without a mount lease per icon or a false "private" result from busy probes.
+        const indexed = storageRegistry.metadata.forProvider(provider).identities(parsed.searchParams.get('folder') ?? '').has(parsed.searchParams.get('name'));
+        if (!indexed && !db.isShared(parsed.key)) { error(res, 404, 'That item is not available.'); return; }
+      } else {
+        const target = await shareTargetFor(parsed.pathname, parsed.searchParams);
+        if (!target) { error(res, 404, 'That item is not available.'); return; }
+      }
       json(res, 200, { key: parsed.key, enabled: security.publicSharing && db.isShared(parsed.key) }); return;
     }
     if (req.method === 'GET' && pathname === '/api/state') {
@@ -491,11 +528,12 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'Open Dropfiles on this server to change its state.'); req.resume(); return; }
       let data;
       try { data = await readJsonBody(req); } catch { error(res, 400, 'Invalid request body.'); return; }
-      const { tab, view, folder: stateFolder } = data ?? {};
-      if ((tab !== 'files' && tab !== 'links' && tab !== 'notes') || (view !== 'list' && view !== 'tiles') || typeof stateFolder !== 'string' || (stateFolder && !validName(stateFolder))) {
+      const { tab, view, folder: stateFolder, provider } = data ?? {};
+      if ((tab !== 'files' && tab !== 'links' && tab !== 'notes') || (view !== 'list' && view !== 'tiles') || typeof stateFolder !== 'string' || (stateFolder && !validFolderName(stateFolder))) {
         error(res, 400, 'Enter valid app state.'); return;
       }
-      const state = { tab, view, folder: stateFolder };
+      if (provider !== undefined && (!validProviderId(provider) || !storageRegistry.metadata.provider(provider))) { error(res, 400, 'Choose a configured storage destination.'); return; }
+      const state = { tab, view, folder: stateFolder, ...(provider === undefined ? {} : { provider }) };
       db.setState('ui', state);
       json(res, 200, state); return;
     }
@@ -510,7 +548,7 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       }); return;
     }
     if (req.method === 'GET' && pathname === '/api/folders') {
-      json(res, 200, await listFolders(rootFolder)); return;
+      json(res, 200, await listFolders(storageRoot())); return;
     }
     if (req.method === 'POST' && pathname === '/api/folders') {
       if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'Open Dropfiles on this server to create folders.'); return; }
@@ -520,11 +558,11 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       const parent = typeof data?.parent === 'string' ? data.parent : '';
       if (!validName(name) || (parent && !validFolderName(parent))) { error(res, 400, 'Enter a valid folder name.'); return; }
       try {
-        const parentPath = await folderPath(rootFolder, parent);
+        const parentPath = await folderPath(storageRoot(), parent);
         await mkdir(path.join(parentPath, name));
         const folder = parent ? `${parent}/${name}` : name;
         json(res, 201, { name, path: folder });
-      } catch (err) { error(res, err.code === 'EEXIST' ? 409 : err.message === 'invalid-folder' || err.code === 'ENOENT' ? 404 : 500, err.code === 'EEXIST' ? 'A folder with that name already exists.' : 'Could not create the folder.'); }
+      } catch (err) { storageFailure(res, err, err.code === 'EEXIST' ? 409 : err.message === 'invalid-folder' || err.code === 'ENOENT' ? 404 : 500, err.code === 'EEXIST' ? 'A folder with that name already exists.' : 'Could not create the folder.'); }
       return;
     }
     if (req.method === 'POST' && pathname === '/api/folder-delete') {
@@ -534,51 +572,45 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       const folder = typeof data?.folder === 'string' ? data.folder : '';
       if (!folder || !validFolderName(folder)) { error(res, 400, 'Choose a valid folder to delete.'); return; }
       try {
-        const target = await folderPath(rootFolder, folder);
+        const target = await folderPath(storageRoot(), folder);
         const count = await countRegularFiles(target);
         const required = `delete ${folder.split('/').at(-1)}`;
         if (count && data.confirmation !== required) { json(res, 200, { requiresConfirmation: true, fileCount: count, confirmation: required }); return; }
         if (data.confirmation && data.confirmation !== required) { error(res, 400, 'The confirmation text did not match.'); return; }
-        const tree = await listFolders(rootFolder);
+        const tree = await listFolders(storageRoot());
         const removedFiles = [];
         for (const node of tree.filter(item => item.path === folder || item.path.startsWith(`${folder}/`))) {
-          const dir = path.join(rootFolder, node.path);
+          const dir = path.join(storageRoot(), node.path);
           try {
             for (const item of await readdir(dir, { withFileTypes: true })) if (item.isFile() && validName(item.name)) removedFiles.push({ folder: node.path, name: item.name });
-          } catch { /* Folder may have been removed concurrently. */ }
+          } catch (err) { if (currentStorage()?.type === 'smb') throw err; }
         }
-        try { for (const item of await readdir(target, { withFileTypes: true })) if (item.isFile() && validName(item.name)) removedFiles.push({ folder, name: item.name }); } catch {}
+        try { for (const item of await readdir(target, { withFileTypes: true })) if (item.isFile() && validName(item.name)) removedFiles.push({ folder, name: item.name }); } catch (err) { if (currentStorage()?.type === 'smb') throw err; }
         await rm(target, { recursive: true, force: false });
         for (const item of removedFiles) disableFileShares(item.folder, item.name);
-        db.deleteFolder(folder);
+        fileDb().deleteFolder(folder);
         json(res, 200, { deleted: true });
-      } catch (err) { error(res, err.message === 'invalid-folder' || err.code === 'ENOENT' ? 404 : 500, 'Could not delete the folder.'); }
+      } catch (err) { storageFailure(res, err, err.message === 'invalid-folder' || err.code === 'ENOENT' ? 404 : 500, 'Could not delete the folder.'); }
       return;
     }
     if (req.method === 'GET' && pathname === '/api/folder-sizes') {
-      const folders = await listFolders(rootFolder);
-      const sizes = await Promise.all(folders.map(async folder => [folder.path, await folderSize(path.join(rootFolder, folder.path))]));
-      json(res, 200, { total: await folderSize(rootFolder), folders: Object.fromEntries(sizes) }); return;
+      const folders = await listFolders(storageRoot());
+      const sizes = [];
+      for (const folder of folders) sizes.push([folder.path, await folderSize(path.join(storageRoot(), folder.path))]);
+      json(res, 200, { total: await folderSize(storageRoot()), folders: Object.fromEntries(sizes) }); return;
     }
     if (req.method === 'GET' && pathname === '/api/images') {
-      const dir = await folderPath(rootFolder, subfolder);
-      const items = await readdir(dir, { withFileTypes: true });
-      const files = [];
-      for (const item of items) {
-        if (!validName(item.name)) continue;
-        try {
-          const info = await lstat(path.join(dir, item.name));
-          if (info.isFile() && !info.isSymbolicLink()) files.push({ name: item.name, size: info.size, image: IMAGE_TYPES.has(path.extname(item.name).toLowerCase()), createdAt: info.birthtimeMs, modifiedAt: info.mtimeMs });
-        } catch { /* Ignore entries removed while listing. */ }
-      }
-      files.sort((a,b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-      db.syncFolder(subfolder, files);
-      const roots = await readdir(rootFolder, { withFileTypes: true });
+      const store = currentStorage();
+      const files = (await store.list(subfolder)).map(entry => ({ ...entry, image: IMAGE_TYPES.has(path.extname(entry.name).toLowerCase()) }));
+      const roots = await readdir(storageRoot(), { withFileTypes: true });
       const folders = roots.filter(item => item.isDirectory() && !item.isSymbolicLink() && validName(item.name)).map(item => item.name).sort((a,b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-      json(res, 200, { folder: path.basename(rootFolder) || '/', files, images: files.filter(file => file.image), folders }); return;
+      fileDb().syncFolder(subfolder, files);
+      const identities = fileDb().identities(subfolder);
+      const indexed = files.map(entry => ({ ...entry, id: identities.get(entry.name), provider: store.id }));
+      json(res, 200, { folder: store.id === 'local' ? path.basename(rootFolder) || '/' : storageRegistry.metadata.provider(store.id).label, files: indexed, images: indexed.filter(file => file.image), folders }); return;
     }
     if (req.method === 'GET' && (pathname === '/api/download' || pathname === '/api/image')) {
-      const file = await filePathFor(rootFolder, subfolder, name);
+      const file = await filePathFor(storageRoot(), subfolder, name);
       if (!file || (pathname === '/api/image' && !IMAGE_TYPES.has(path.extname(name).toLowerCase())) || !(await checkRegularNoLink(file))) { send(res, 404, 'Not found', 'text/plain'); return; }
       await streamFile(res, file, pathname === '/api/image' ? IMAGE_TYPES.get(path.extname(name).toLowerCase()) : 'application/octet-stream', pathname === '/api/download' ? name : undefined); return;
     }
@@ -592,20 +624,20 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
         error(res, 400, 'Choose valid files to download.'); return;
       }
       try {
-        const dir = await folderPath(rootFolder, relative);
+        const dir = await folderPath(storageRoot(), relative);
         const entries = [];
         let total = 0;
         for (const fileName of new Set(names)) {
           const file = path.join(dir, fileName);
           if (!(await checkRegularNoLink(file))) { error(res, 404, 'File not found.'); return; }
-          const info = await stat(file);
+          const info = await currentStorage().stat(relative, fileName);
           total += info.size;
           entries.push({ name: fileName, file, size: info.size, mtime: info.mtime });
         }
         if (entries.length > 65535 || total > 4_000_000_000) { error(res, 413, 'Selected files are too large to zip in one archive.'); return; }
         const zipName = relative ? `${relative}.zip` : 'dropfiles.zip';
         await writeZipResponse(res, entries, zipName);
-      } catch { error(res, 404, 'Could not open that folder.'); }
+      } catch (err) { if (res.headersSent) res.destroy(); else storageFailure(res, err, 404, 'Could not open that folder.'); }
       return;
     }
     if (pathname === '/api/files') {
@@ -613,22 +645,13 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       const declared = Number(req.headers['content-length']);
       if (!Number.isFinite(declared) || declared < 0) { error(res, 411, 'A file size is required.'); req.resume(); return; }
       if (declared > MAX_BYTES) { res.setHeader('Connection', 'close'); error(res, 413, 'Files must be 256 MB or smaller.'); req.resume(); return; }
-      const dir = await folderPath(rootFolder, subfolder);
-      const temp = path.join(rootFolder, `.dropfiles-${randomUUID()}`);
-      let bytes = 0;
-      const limiter = new Transform({ transform(chunk, _encoding, callback) { bytes += chunk.length; callback(bytes > MAX_BYTES ? new Error('too-large') : null, chunk); } });
       try {
-        const handle = await open(temp, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
-        await handle.close();
-        await pipeline(req, limiter, (await import('node:fs')).createWriteStream(temp));
-        const savedName = await uniqueLink(temp, dir, name);
-        db.recordFile(subfolder, savedName, bytes, IMAGE_TYPES.has(path.extname(savedName).toLowerCase()));
-        db.setMetadata('lastUpload', { name: savedName, folder: subfolder, at: new Date().toISOString() });
-        json(res, 201, { name: savedName });
-      } catch (err) {
-        if (err.message === 'too-large') error(res, 413, 'Files must be 256 MB or smaller.');
-        else error(res, 500, 'Could not write the file to the root folder.');
-      } finally { await unlink(temp).catch(() => {}); }
+        const saved = await currentStorage().uploadStream(subfolder, name, req, { maxBytes: MAX_BYTES });
+        disableFileShares(subfolder, saved.name); // A new object must not inherit an old path's share flag.
+        fileDb().recordFile(subfolder, saved.name, saved.size, IMAGE_TYPES.has(path.extname(saved.name).toLowerCase()));
+        db.setMetadata('lastUpload', { name: saved.name, folder: subfolder, provider: currentStorage().id, at: new Date().toISOString() });
+        json(res, 201, currentStorage().id === 'local' ? { name: saved.name } : { name: saved.name, provider: currentStorage().id, id: fileDb().identities(subfolder).get(saved.name) });
+      } catch (err) { storageFailure(res, err, 500, 'Could not write the file to the selected storage destination.'); }
       return;
     }
     let data;
@@ -636,8 +659,10 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
     if (pathname === '/api/share') {
       const parsed = parseShareKey(data?.key ?? '');
       if (!parsed || typeof data?.enabled !== 'boolean') { error(res, 400, 'Enter a valid share setting.'); return; }
-      const target = await shareTargetFor(parsed.pathname, parsed.searchParams);
-      if (!target) { error(res, 404, 'That item is not available.'); return; }
+      if (data.enabled) {
+        const target = await shareTargetFor(parsed.pathname, parsed.searchParams);
+        if (!target) { error(res, 404, 'That item is not available.'); return; }
+      }
       if (data.enabled && !security.publicSharing) { error(res, 403, 'Public sharing is disabled by the server administrator.'); return; }
       if (data.enabled) db.enableShare(parsed.key); else db.disableShare(parsed.key);
       json(res, 200, { key: parsed.key, enabled: data.enabled }); return;
@@ -646,57 +671,50 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       const { folder: relative = '', name, newName } = data ?? {};
       if (typeof relative !== 'string' || (relative && !validFolderName(relative)) || !validName(name) || !validName(newName)) { error(res, 400, 'Enter a valid file name.'); return; }
       try {
-        const dir = await folderPath(rootFolder, relative);
-        const source = path.join(dir, name), destination = path.join(dir, newName);
-        if (!(await checkRegularNoLink(source))) { error(res, 404, 'File not found.'); return; }
+        const store = currentStorage();
+        const info = await store.stat(relative, name);
         if (name !== newName) {
-          try { await link(source, destination); } catch (err) { error(res, err.code === 'EEXIST' ? 409 : 500, err.code === 'EEXIST' ? 'A file with that name already exists.' : 'Could not rename the file.'); return; }
-          await unlink(source);
-          const info = await stat(destination);
-          db.deleteFile(relative, name);
-          db.recordFile(relative, newName, info.size, IMAGE_TYPES.has(path.extname(newName).toLowerCase()));
-          disableFileShares(relative, name);
+          await store.rename(relative, name, newName);
+          disableFileShares(relative, name); disableFileShares(relative, newName);
+          fileDb().moveFile(relative, name, relative, newName, info.size, IMAGE_TYPES.has(path.extname(newName).toLowerCase()));
         }
         json(res, 200, { name: newName });
-      } catch { error(res, 404, 'Could not rename the file.'); }
+      } catch (err) { storageFailure(res, err, err.code === 'EEXIST' ? 409 : 404, err.code === 'EEXIST' ? 'A file with that name already exists.' : 'Could not rename the file.'); }
       return;
     }
     if (pathname === '/api/delete') {
       const { folder: relative, names } = data;
       if (typeof relative !== 'string' || (relative && !validFolderName(relative)) || !Array.isArray(names) || !names.length || names.some(n => !validName(n))) { error(res, 400, 'Choose valid files to delete.'); return; }
       try {
-        const dir = await folderPath(rootFolder, relative);
+        await folderPath(storageRoot(), relative);
         const deleted = [], failed = [];
         for (const fileName of new Set(names)) {
-          try { const file = path.join(dir, fileName); if (!(await checkRegularNoLink(file))) throw new Error(); await unlink(file); db.deleteFile(relative, fileName); disableFileShares(relative, fileName); deleted.push(fileName); }
-          catch { failed.push(fileName); }
+          try { await currentStorage().delete(relative, fileName); disableFileShares(relative, fileName); fileDb().deleteFile(relative, fileName); deleted.push(fileName); }
+          catch { failed.push(fileName); res.storageNeedsReview = true; }
         }
         json(res, 200, { moved: deleted, failed });
-      } catch { error(res, 404, 'Could not open that folder.'); }
+      } catch (err) { storageFailure(res, err, 404, 'Could not open that folder.'); }
       return;
     }
     if (pathname === '/api/group') {
       const { source, target, names } = data;
-      if (typeof source !== 'string' || typeof target !== 'string' || source === target || (source && !validName(source)) || (target && !validName(target)) || !Array.isArray(names) || !names.length || names.some(n => !validName(n))) { error(res, 400, 'Choose a different folder and valid file names.'); return; }
+      if (data.targetProvider !== undefined && data.targetProvider !== currentStorage().id) { error(res, 409, 'Cross-provider transfers require a separate confirmed migration and are not supported here.'); return; }
+      if (typeof source !== 'string' || typeof target !== 'string' || source === target || (source && !validFolderName(source)) || (target && !validFolderName(target)) || !Array.isArray(names) || !names.length || names.some(n => !validName(n))) { error(res, 400, 'Choose a different folder and valid file names.'); return; }
       try {
-        const from = await folderPath(rootFolder, source);
-        const to = await folderPath(rootFolder, target, true);
+        await folderPath(storageRoot(), source);
+        await folderPath(storageRoot(), target, true);
         const moved = [], failed = [];
         for (const fileName of new Set(names)) {
           try {
-            const sourceFile = path.join(from, fileName);
-            if (!(await checkRegularNoLink(sourceFile))) throw new Error();
-            const sourceInfo = await stat(sourceFile);
-            const candidate = await uniqueLink(sourceFile, to, fileName);
-            try { await unlink(sourceFile); } catch (err) { await unlink(path.join(to, candidate)).catch(() => {}); throw err; }
-            db.deleteFile(source, fileName);
-            disableFileShares(source, fileName);
-            db.recordFile(target, candidate, sourceInfo.size, IMAGE_TYPES.has(path.extname(candidate).toLowerCase()));
+            const sourceInfo = await currentStorage().stat(source, fileName);
+            const candidate = await currentStorage().move(source, target, fileName);
+            disableFileShares(source, fileName); disableFileShares(target, candidate);
+            fileDb().moveFile(source, fileName, target, candidate, sourceInfo.size, IMAGE_TYPES.has(path.extname(candidate).toLowerCase()));
             moved.push(fileName);
-          } catch { failed.push(fileName); }
+          } catch { failed.push(fileName); res.storageNeedsReview = true; }
         }
         json(res, 200, { moved, failed });
-      } catch { error(res, 409, 'Could not open or create that folder.'); }
+      } catch (err) { storageFailure(res, err, 409, 'Could not open or create that folder.'); }
       return;
     }
     if (pathname === '/api/links' || pathname === '/api/notes') {
@@ -761,10 +779,12 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       }
       error(res, 400, 'Enter valid note details.'); return;
     }
+    });
   } catch (err) {
     if (!res.headersSent) {
       const status = err.message === 'invalid-folder' || err.code === 'ENOENT' || err.code === 'ELOOP' ? 404 : 500;
-      error(res, status, status === 404 ? 'Could not open that folder.' : 'Server error.');
+      if (err instanceof StorageError) error(res, err.status, err.message);
+      else error(res, status, status === 404 ? 'Could not open that folder.' : 'Server error.');
     } else res.destroy(err);
   }
 });
@@ -784,7 +804,7 @@ server.listen(port, bind, () => {
 });
 
 function shutdown() {
-  server.close(() => { try { db.close(); } catch { /* Ignore close failures. */ } process.exit(0); });
+  server.close(() => { try { storageRegistry.close(); db.close(); } catch { /* Ignore close failures. */ } process.exit(0); });
   setTimeout(() => process.exit(0), 1000).unref();
 }
 process.on('SIGTERM', shutdown);

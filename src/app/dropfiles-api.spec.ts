@@ -24,7 +24,7 @@ describe('DropfilesApi', () => {
   it('uploads the raw file with its encoded name and the required header', async () => {
     const file = new File(['data'], 'a & b.txt');
     const pending = api.upload(file);
-    const req = http.expectOne({ method: 'POST', url: '/api/files?name=a+%26+b.txt' });
+    const req = http.expectOne({ method: 'POST', url: '/api/files?name=a+%26+b.txt&provider=local' });
     expect(req.request.body).toBe(file);
     expect(req.request.headers.get('X-Dropfiles-Upload')).toBe('1');
     expect(req.request.headers.get('Content-Type')).toBe('application/octet-stream');
@@ -59,9 +59,33 @@ describe('DropfilesApi', () => {
     expect(await pendingSet).toEqual({ key, enabled: true });
   });
 
+  it('keeps provider identity in file operations and explicit download URLs', async () => {
+    api.provider = 'nas';
+    const listing = api.images('Trips');
+    http.expectOne('/api/images?folder=Trips&provider=nas').flush({ folder: 'NAS', files: [], images: [] });
+    await listing;
+    const upload = api.upload(new File(['data'], 'same.txt'));
+    http.expectOne('/api/files?name=same.txt&provider=nas').flush({ name: 'same.txt', provider: 'nas', id: 'stable-id' });
+    expect(await upload).toMatchObject({ provider: 'nas', id: 'stable-id' });
+    const deletion = api.deleteFiles('', ['same.txt']);
+    http.expectOne({ method: 'POST', url: '/api/delete?provider=nas' }).flush({ moved: ['same.txt'], failed: [] });
+    await deletion;
+    api.provider = 'local';
+    expect(api.downloadUrl('same.txt', 'Trips', 'nas')).toBe('/api/download?name=same.txt&folder=Trips&provider=nas');
+  });
+
+  it('uses authenticated settings endpoints without sending filesystem paths or credentials', async () => {
+    const pending = api.updateStorage('nas', { enabled: true, makeDefault: true });
+    const req = http.expectOne({ method: 'POST', url: '/api/storage' });
+    expect(req.request.headers.get('X-Dropfiles-Upload')).toBe('1');
+    expect(req.request.body).toEqual({ id: 'nas', action: 'update', enabled: true, makeDefault: true });
+    req.flush({ defaultProvider: 'nas', providers: [], plugins: [], operationsNeedingReview: 0 });
+    expect((await pending).defaultProvider).toBe('nas');
+  });
+
   it('passes the server error to the caller', async () => {
     const pending = api.upload(new File([], 'too-large.png'));
-    http.expectOne('/api/files?name=too-large.png').flush({ error: 'File is too large' }, { status: 413, statusText: 'Payload Too Large' });
+    http.expectOne('/api/files?name=too-large.png&provider=local').flush({ error: 'File is too large' }, { status: 413, statusText: 'Payload Too Large' });
     await expect(pending).rejects.toThrow('File is too large');
   });
 });

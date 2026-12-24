@@ -2,12 +2,42 @@
 
 ## Resume here
 
-- **Milestone:** Phase 0 complete; security hardening implemented as a bounded, partial Phase 2 slice at the owner's explicit request. Phase 1 remains unimplemented; full Phase 2/public-readiness gates are not complete.
+- **Milestone:** Phase 0 complete; partial Phase 2 security hardening committed. Storage-plugin foundations and mounted-SMB implementation are now added, including prerequisite additive Phase 1 schema/configuration work. Full Phase 1, Phase 2, Phase 3 live acceptance and public-readiness gates are not complete.
 - **Implementation baseline:** `35b185f`; initial source baseline `160194f` on `main`.
 - **Recorded:** 2026-12-24.
-- **Next task:** Obtain approval for disruptive opaque-token/expiry share migration; arrange authorized browser/proxy verification and address remaining dependency advisories. Resume Phase 1 storage/layout work separately. Do not migrate real data or invalidate public links implicitly.
-- Production uploads, database, credentials and share flags were not opened or modified. No schema migration, dependency upgrade, license change, push, publication or deployment performed.
-- The pre-existing, untracked root `AGENT-PLAN.md` is owner input, not part of implementation commits.
+- **Next task:** After verifying/committing the SMB milestone, implement the owner's requested one-click note-text Copy button. Live SMB acceptance still requires an authorized mounted share. Opaque-share migration, remaining Phase 1 tooling and public-release work remain separately gated.
+- Production uploads, database, credentials and share flags were not opened or modified. Additive storage migration 1 was exercised only on disposable fixtures; no production migration, dependency upgrade, license change, image publication or deployment performed.
+- Implementation commits `35b185f` and `3fe3d1c` were pushed to `origin/main` after the owner's explicit authorization.
+- Local planning/progress documents are kept in the ignored `local-planning/` directory and are not part of implementation commits.
+
+## Storage plugins and mounted SMB milestone
+
+The owner approved a small trusted server-side storage-plugin system and requested SMB next, including the necessary foundations rather than the whole original Phase 1. The ignored local plan was updated before implementation.
+
+### Implemented
+
+- Versioned storage-plugin registry with statically registered factories, capability discovery, built-in local storage and `plugins/smb/`. No arbitrary code/module installation, browser-supplied roots or in-app SMB credentials.
+- Shared streaming filesystem contract: health/list/stat, upload/download, delete, rename/move, cancellation, safe duplicate suffixes and typed failures. Current folder/ZIP compatibility uses a declared filesystem-lease capability; future object plugins must add opaque-key-aware services, not pretend objects are host paths.
+- Operator `SMB_MOUNTS_FILE` plus exact `ALLOWED_STORAGE_ROOTS` validation. SMB roots cannot overlap metadata/local uploads/one another. Linux mount source, SMB3 dialect, filesystem bind root, read-only flags, descriptor mount ID and post-open mount-table verification are enforced. Directory FDs pin the actual filesystem across mount-point replacement, never an underlying local fallback folder.
+- Health probes run in bounded, credential-free child processes; duplicate probes are suppressed, and remote leases/transfers are limited to two per process. Kernel-blocked CIFS calls are not fully cancellable; operator timeout/mount policy still matters.
+- SMB uses exclusive streamed/fsynced copies instead of unsupported hard links, with hidden recovery markers guarding non-atomic publication. Incomplete publications cannot be downloaded as complete; pending folders reject reconciliation rather than dropping metadata. No destructive automatic repair.
+- Additive **schema migration 1**: `schema_migrations`, `storage_providers`, `storage_files` with stable provider-scoped IDs, and `storage_operations`. Existing local file rows are backfilled and retained compatibly. Rename/move preserve file IDs; identical names across providers stay separate. Legacy auth, notes, links, sessions, state and shares remain.
+- Request journal records uncertain/interrupted operations for review. Failed deletion does not remove metadata unless the byte deletion completed. SQL/filesystem operations are not a distributed transaction; interrupted state remains visible rather than claiming automatic recovery.
+- Optional local `DATA_DIR` / `--data-dir`, matching password-CLI support and network-filesystem checks. Existing upload-root metadata remains the default. Selecting an empty new metadata directory while legacy data exists is refused; no migration/copy/overwrite occurs implicitly. Bootstrap secrets must remain outside both roots.
+- Authenticated generic `/api/storage` settings: labels, enabled state, health, read/write connection test, default upload destination and review count. No NAS paths/sources/credentials in its response; the older local-path settings endpoint remains compatible.
+- Provider-aware file APIs, image/raw-share access, ZIP and folder operations. Legacy omitted-provider reads/shares still resolve to local; omitted-provider uploads use the stored default. The UI explicitly pins local uploads too. Changing default never moves existing bytes; cross-provider moves are rejected. NAS share flags can be inspected/revoked from cached metadata during an outage; new file publication does not inherit stale path-share flags.
+- Angular destination picker and generic provider settings, unavailable/disabled states, queued-upload safeguards and provider-aware persisted browsing state. Existing note/auth UI remains. Nested folder state/move validation was corrected as part of provider routing.
+- Setup, Windows/NAS permission, Linux CIFS, container-bind, recovery and capability documentation in `plugins/smb/README.md`, `storage/README.md` and the root README; placeholder-only sample mount configuration.
+
+### Verification and remaining gate
+
+- Shared local/SMB contract tests use real disposable files with injected synthetic mount metadata, never a production verification bypass.
+- Tests cover CRUD/streaming, duplicates/conflicts, folders, symlinks/traversal, cancellation/size limits, source/dialect/bind-root/mount-ID mismatch, read-only mounts, mount-point replacement, interruption guards, quota/permission error mapping and concurrency bounds.
+- Metadata tests verify legacy data/auth/session/share retention, provider-scoped stable IDs across rename/move/restart, persisted labels/enabled/default state, no outage-driven metadata deletion, interrupted-operation review and provider-retarget rejection.
+- HTTP tests verify private/forced-password-gated settings, sanitized responses, unavailable-default upload refusal without local writes, functioning local files/notes during NAS outage, safe configuration updates and the empty-DATA_DIR safeguard.
+- `npm test`: **27 Angular tests and 23 Node tests passed** (including three nested compatibility tests). `npm run build`: **passed**, with the two pre-existing NG8102 warnings. `npm audit --omit=dev`: **0 reported findings**. `git diff --check`: **passed**. Runtime: Node `24.22.1`, npm `12.2.3`. No new dependencies or lockfile changes.
+- Production configuration variables are explicitly stripped from test child environments, preventing accidental use of real DATA_DIR or NAS settings.
+- **Not performed:** real SMB3 NAS byte-level acceptance, live disconnect/reconnect, actual NAS quota/ACL failures, Windows application-host verification, Docker image/persistence or a browser/mobile walkthrough. Therefore the full Phase 3 acceptance gate remains pending, not passed. Docker, verified migration/backup tooling and MySQL/cloud plugins are not implemented by this milestone.
 
 ## Security hardening implemented after Phase 0
 

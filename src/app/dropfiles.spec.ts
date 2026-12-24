@@ -104,7 +104,7 @@ describe('Dropfiles', () => {
     app.setTab('files');
     app.setViewMode('list');
     await fixture.whenStable();
-    expect(api.saveState).toHaveBeenLastCalledWith({ tab: 'files', folder: 'Trips', view: 'list' });
+    expect(api.saveState).toHaveBeenLastCalledWith({ tab: 'files', folder: 'Trips', view: 'list', provider: 'local' });
   });
 
   it('saves folder selection immediately before the folder listing finishes loading', async () => {
@@ -112,7 +112,7 @@ describe('Dropfiles', () => {
     let finish = (_value: any) => {};
     api.images.mockReturnValue(new Promise(resolve => { finish = resolve; }));
     const pending = app.openFolder('Trips');
-    expect(api.saveState).toHaveBeenLastCalledWith({ tab: 'files', folder: 'Trips', view: 'list' });
+    expect(api.saveState).toHaveBeenLastCalledWith({ tab: 'files', folder: 'Trips', view: 'list', provider: 'local' });
     finish({ folder: 'saved-files', images: [], files: [], folders: ['Trips'] });
     await pending;
   });
@@ -270,11 +270,57 @@ describe('Dropfiles', () => {
     expect(app.notice()).toMatchObject({ error: true, text: 'Moved 1 file to Summer. Couldn’t move 1.' });
   });
 
+  it('switches storage without mixing same-named files or changing share identity', async () => {
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [{ name: 'same.png', size: 1, image: true, provider: 'local' }] });
+    await openPage();
+    app.providers.set([
+      { id: 'local', type: 'local', label: 'Local disk', enabled: true, status: 'ready', message: '' },
+      { id: 'nas', type: 'smb', label: 'My NAS', enabled: true, status: 'ready', message: '' },
+    ]);
+    api.images.mockResolvedValue({ folder: 'My NAS', images: [], files: [{ name: 'same.png', size: 2, image: true, provider: 'nas', id: 'nas-file' }] });
+    await app.chooseProvider('nas');
+    fixture.detectChanges();
+    expect(app.api.provider).toBe('nas');
+    expect(app.entries()).toHaveLength(1);
+    expect(app.entries()[0].file.size).toBe(2);
+    expect(app.entries()[0].previewUrl).toBe('/api/image?name=same.png&provider=nas');
+    expect(app.fileShareUrl(app.entries()[0])).toBe('/share/image?name=same.png&provider=nas');
+    expect(element<HTMLSelectElement>('select[aria-label="Storage destination"]').value).toBe('nas');
+  });
+
+  it('never silently retargets queued files when the upload default changes', async () => {
+    await openPage();
+    app.addFiles([notes]);
+    Object.assign(api, { updateStorage: vi.fn().mockResolvedValue({ providers: app.providers(), defaultProvider: 'nas', operationsNeedingReview: 0 }) });
+    await app.chooseProvider('nas');
+    expect(app.currentProvider()).toBe('local');
+    await app.updateProvider('nas', { makeDefault: true });
+    expect(app.defaultProvider()).toBe('nas');
+    expect(app.currentProvider()).toBe('local');
+    expect(app.entries()[0].upload).toBe(notes);
+    expect(api.upload).not.toHaveBeenCalled();
+  });
+
+  it('shows generic plugin settings and actionable connection-test failures', async () => {
+    const provider = { id: 'nas', type: 'smb', label: 'NAS', enabled: true, status: 'mount-unavailable', message: 'Check the host mount.' };
+    const testStorage = vi.fn().mockResolvedValue({ status: 'mount-unavailable', message: 'Reconnect the NAS; no local fallback was used.' });
+    Object.assign(api, { storage: vi.fn().mockResolvedValue({ providers: [provider], defaultProvider: 'local', operationsNeedingReview: 1 }), testStorage });
+    await openPage();
+    app.setTab('settings');
+    await fixture.whenStable(); fixture.detectChanges();
+    expect(element('.storage-provider').textContent).toContain('Check the host mount.');
+    const testButton = Array.from(element('.storage-provider').querySelectorAll('button')).find(button => button.textContent?.trim() === 'Test connection')!;
+    testButton.click();
+    await fixture.whenStable(); fixture.detectChanges();
+    expect(testStorage).toHaveBeenCalledWith('nas');
+    expect(app.notice()).toMatchObject({ error: true, text: 'Reconnect the NAS; no local fallback was used.' });
+  });
+
   it('reports when the root folder cannot be loaded', async () => {
     api.images.mockRejectedValue(new Error('Offline'));
     await openPage();
     expect(element('#folder-label').textContent?.trim()).toBe('Unavailable');
-    expect(element('#message').textContent).toContain('Couldn’t load the root folder');
+    expect(element('#message').textContent).toContain('Offline');
   });
 
   it('opens a share popup, enables public sharing, and can disable it again', async () => {
