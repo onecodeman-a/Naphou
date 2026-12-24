@@ -164,6 +164,61 @@ test('Node backend supports the app API and serves the frontend', async t => {
   assert.equal(inspection.prepare('SELECT COUNT(*) AS count FROM links').get().count, 0);
   assert.equal(inspection.prepare('SELECT COUNT(*) AS count FROM sessions').get().count, 1);
   inspection.close();
+  await t.test('preserves rename conflicts, nested folders, and deletion confirmation', async () => {
+    assert.equal((await postJson('/api/rename', { folder: '', name: 'pixel.png', newName: 'renamed.png' })).status, 200);
+    assert.deepEqual(Buffer.from(await (await get('/api/image?name=renamed.png')).arrayBuffer()), png);
+    await upload('occupied.png', png);
+    assert.equal((await postJson('/api/rename', { folder: '', name: 'renamed.png', newName: 'occupied.png' })).status, 409);
+    assert.equal((await get('/api/download?name=renamed.png')).status, 200);
+    assert.equal((await postJson('/api/folders', { name: 'nested', parent: 'subfolder' })).status, 201);
+    assert.equal((await postJson('/api/folders', { name: 'nested', parent: 'subfolder' })).status, 409);
+    assert.equal((await upload('nested.txt', 'nested fixture', 'subfolder/nested')).status, 201);
+    assert.equal(await (await get('/api/download?folder=subfolder%2Fnested&name=nested.txt')).text(), 'nested fixture');
+    const sizes = await (await get('/api/folder-sizes')).json();
+    assert.equal(sizes.folders['subfolder/nested'], Buffer.byteLength('nested fixture'));
+    assert.deepEqual(await (await postJson('/api/folder-delete', { folder: 'subfolder' })).json(), {
+      requiresConfirmation: true, fileCount: 2, confirmation: 'delete subfolder',
+    });
+    // Baseline: a wrong phrase repeats the confirmation prompt without deleting.
+    const wrongConfirmation = await postJson('/api/folder-delete', { folder: 'subfolder', confirmation: 'wrong' });
+    assert.equal(wrongConfirmation.status, 200);
+    assert.equal((await wrongConfirmation.json()).requiresConfirmation, true);
+    assert.equal((await postJson('/api/folder-delete', { folder: 'subfolder', confirmation: 'delete subfolder' })).status, 200);
+    assert.equal((await get('/api/download?folder=subfolder%2Fnested&name=nested.txt')).status, 404);
+    assert.deepEqual(await (await get('/api/folders')).json(), []);
+    const index = new DatabaseSync(databaseFile);
+    try { assert.equal(index.prepare("SELECT COUNT(*) AS count FROM files WHERE folder <> ''").get().count, 0); }
+    finally { index.close(); }
+  });
+
+  await t.test('preserves note limits, edits, deletion, and public share revocation', async () => {
+    assert.equal((await postJson('/api/notes', { text: 'x'.repeat(4001) })).status, 400);
+    assert.equal((await postJson('/api/notes', { text: '   ' })).status, 400);
+    const created = await postJson('/api/notes', { text: 'x'.repeat(4000) });
+    assert.equal(created.status, 201);
+    const note = await created.json();
+    assert.equal((await postJson('/api/notes', { action: 'update', id: note.id, text: 'Updated **fixture**' })).status, 200);
+    assert.ok((await (await get('/api/notes')).json()).some(item => item.id === note.id && item.text === 'Updated **fixture**'));
+    const key = `/share/note?id=${note.id}`;
+    assert.equal((await postJson('/api/share', { key, enabled: true })).status, 200);
+    assert.match(await (await fetch(base + key)).text(), /Updated <strong>fixture<\/strong>/);
+    assert.equal((await postJson('/api/share', { key, enabled: false })).status, 200);
+    assert.equal((await fetch(base + key, { redirect: 'manual' })).status, 302);
+    assert.equal((await postJson('/api/notes', { action: 'delete', ids: [note.id] })).status, 200);
+    assert.ok(!(await (await get('/api/notes')).json()).some(item => item.id === note.id));
+    assert.equal((await get(key)).status, 404);
+  });
+
+  await t.test('keeps internal database and temporary names out of file APIs', async () => {
+    const listing = await (await get('/api/images')).json();
+    assert.ok(listing.files.every(file => !file.name.startsWith('.')));
+    for (const name of ['.dropfiles-data.sqlite', '.dropfiles-data.sqlite-wal', '.dropfiles-data.sqlite-shm', '.dropfiles-fixture']) {
+      assert.equal((await get(`/api/download?name=${encodeURIComponent(name)}`)).status, 404);
+      assert.equal((await upload(name, 'fixture')).status, 400);
+      assert.equal((await postJson('/api/download-zip', { folder: '', names: [name] })).status, 400);
+    }
+  });
+
   const badHost = await new Promise((resolve, reject) => {
     const request = http.request({ host: '127.0.0.1', port: Number(new URL(base).port), path: '/', headers: { Host: 'evil.example' } }, response => { response.resume(); resolve(response); });
     request.on('error', reject); request.end();
@@ -171,13 +226,14 @@ test('Node backend supports the app API and serves the frontend', async t => {
   assert.equal(badHost.statusCode, 403);
 });
 
-test('persists sessions, links, and app state in SQLite across restarts', async t => {
+test('persists sessions, files, notes, links, shares, and app state across restarts', async t => {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'dropfiles-restart-'));
   const dataFolder = path.join(temp, 'data');
   const children = [];
   t.after(async () => {
     for (const child of children) child.kill('SIGTERM');
-    await Promise.all(children.map(child => Promise.race([once(child, 'exit'), new Promise(resolve => setTimeout(resolve, 1000))])));
+    await Promise.all(children.filter(child => child.exitCode === null && child.signalCode === null)
+      .map(child => once(child, 'exit')));
     await rm(temp, { recursive: true, force: true });
   });
   const start = async () => {
@@ -204,10 +260,36 @@ test('persists sessions, links, and app state in SQLite across restarts', async 
   const state = { tab: 'links', folder: '', view: 'tiles' };
   assert.equal((await call('/api/state', { method: 'PUT', headers, body: JSON.stringify(state) })).status, 200);
   assert.equal((await call('/api/links', { method: 'POST', headers, body: JSON.stringify({ url: 'https://example.test/persisted' }) })).status, 201);
+  const noteResponse = await call('/api/notes', { method: 'POST', headers, body: JSON.stringify({ text: 'Persistent **note**' }) });
+  assert.equal(noteResponse.status, 201);
+  const note = await noteResponse.json();
+  const shareKey = `/share/note?id=${note.id}`;
+  assert.equal((await call('/api/share', { method: 'POST', headers, body: JSON.stringify({ key: shareKey, enabled: true }) })).status, 200);
+  assert.equal((await call('/api/files?name=persistent.txt', {
+    method: 'POST', headers: { 'X-Dropfiles-Upload': '1', 'Content-Type': 'application/octet-stream' }, body: 'persistent bytes',
+  })).status, 201);
   children[0].kill('SIGTERM');
   await once(children[0], 'exit');
 
   base = await start();
   assert.deepEqual(await (await call('/api/state')).json(), state);
-  assert.deepEqual(await (await call('/api/links')).json(), [{ url: 'https://example.test/persisted', title: 'https://example.test/persisted' }]);
+  assert.deepEqual(await (await call('/api/links')).json(), [
+    { url: 'https://example.test/persisted', title: 'https://example.test/persisted' }, note,
+  ]);
+  assert.equal(await (await call('/api/download?name=persistent.txt')).text(), 'persistent bytes');
+  assert.equal(await readFile(path.join(dataFolder, 'persistent.txt'), 'utf8'), 'persistent bytes');
+  assert.deepEqual(await (await call(`/api/share?key=${encodeURIComponent(shareKey)}`)).json(), { key: shareKey, enabled: true });
+  assert.match(await (await fetch(base + shareKey)).text(), /Persistent <strong>note<\/strong>/);
+  const loggedOut = await call('/api/auth/logout', { method: 'POST' });
+  assert.equal(loggedOut.status, 200);
+  assert.equal((await call('/api/notes')).status, 401);
+  const oldPassword = await call('/api/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'naphou' }),
+  });
+  assert.equal(oldPassword.status, 401);
+  const newPassword = await call('/api/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'another-secure-password' }),
+  });
+  assert.equal(newPassword.status, 200);
+  assert.deepEqual(await newPassword.json(), { mustChangePassword: false });
 });
