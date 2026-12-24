@@ -5,10 +5,21 @@
 - **Milestone:** Phase 0 complete; partial Phase 2 security hardening committed. Storage-plugin foundations and mounted-SMB implementation are now added, including prerequisite additive Phase 1 schema/configuration work. Full Phase 1, Phase 2, Phase 3 live acceptance and public-readiness gates are not complete.
 - **Implementation baseline:** `35b185f`; initial source baseline `160194f` on `main`.
 - **Recorded:** 2026-12-24.
-- **Next task:** After verifying/committing the SMB milestone, implement the owner's requested one-click note-text Copy button. Live SMB acceptance still requires an authorized mounted share. Opaque-share migration, remaining Phase 1 tooling and public-release work remain separately gated.
+- **Next task:** Arrange authorized live SMB3/browser acceptance. Opaque-share migration still requires approval; remaining Phase 1 migration/backup/Docker tooling and public-release work remain separately gated. The requested one-click note-text Copy button is implemented and tested after the SMB milestone.
 - Production uploads, database, credentials and share flags were not opened or modified. Additive storage migration 1 was exercised only on disposable fixtures; no production migration, dependency upgrade, license change, image publication or deployment performed.
 - Implementation commits `35b185f` and `3fe3d1c` were pushed to `origin/main` after the owner's explicit authorization.
 - Local planning/progress documents are kept in the ignored `local-planning/` directory and are not part of implementation commits.
+
+## One-click note-text copying
+
+Implemented after committing SMB as `4ef96af`, preserving the owner's requested order:
+
+- A visible **Copy** button beside each text note copies the full stored plain text/Markdown with line breaks and Unicode, not the truncated preview, HTML or share URL. No note mutation, API write or sharing change occurs.
+- Clipboard API is preferred; the existing HTTP-LAN selection fallback is shared with link copying. Fallback temporary text is always removed and keyboard focus restored. Clipboard denial/failure shows a manual-copy instruction, never false success.
+- Buttons show copying/success feedback, prevent overlapping copies, and reset success after two seconds; timers are cleaned up on component destruction. Note actions wrap on narrow screens with larger touch targets.
+- Five new Angular tests verify the actual button click/full text, missing Clipboard API, denied permission fallback, complete failure cleanup, overlap prevention and feedback reset.
+- `npm test`: **32 Angular tests and 23 Node tests passed**. `npm run build` and `git diff --check`: **passed**, with the same existing NG8102 template warnings. Runtime/dependencies/schema unchanged by this UI follow-up. Actual mobile/browser clipboard permissions remain a manual acceptance check.
+- Documentation consulted: https://developer.mozilla.org/en-US/docs/Web/API/Clipboard/writeText and https://developer.mozilla.org/en-US/docs/Web/API/Document/execCommand . The deprecated selection API is retained only as a best-effort fallback for the app's existing HTTP LAN usage; HTTPS is recommended.
 
 ## Storage plugins and mounted SMB milestone
 

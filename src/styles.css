@@ -285,3 +285,9 @@ footer { padding: 18px 0 22px; display: flex; justify-content: center; align-ite
 .provider-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .storage-provider h3 { margin-top: 0; }
 .storage-provider small { font-weight: normal; }
+
+@media (max-width: 600px) {
+  .saved-links li.text-note { flex-wrap: wrap; }
+  .saved-links li.text-note > .note-preview { flex-basis: calc(100% - 32px); }
+  .saved-links li.text-note > .button, .saved-links li.text-note > .icon-button { min-height: 40px; }
+}

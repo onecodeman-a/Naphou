@@ -68,6 +68,105 @@ function addThrough(selector: string, type: 'drop' | 'change', files: File[]) {
 }
 
 describe('Dropfiles', () => {
+  describe('one-click note copying', () => {
+    let clipboardDescriptor: PropertyDescriptor | undefined;
+    let commandDescriptor: PropertyDescriptor | undefined;
+    const note = { id: 77, text: '# Full note\n\n' + 'x'.repeat(180) + '\n**Markdown** and Unicode 😀' };
+    const setClipboard = (value: unknown) => Object.defineProperty(navigator, 'clipboard', { configurable: true, value });
+    const setCommand = (value: unknown) => Object.defineProperty(document, 'execCommand', { configurable: true, value });
+
+    beforeEach(() => {
+      clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      commandDescriptor = Object.getOwnPropertyDescriptor(document, 'execCommand');
+      api.links.mockResolvedValue([note]);
+    });
+    afterEach(() => {
+      if (clipboardDescriptor) Object.defineProperty(navigator, 'clipboard', clipboardDescriptor);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+      if (commandDescriptor) Object.defineProperty(document, 'execCommand', commandDescriptor);
+      else Reflect.deleteProperty(document, 'execCommand');
+      vi.useRealTimers();
+    });
+
+    it('copies the full stored plain text in one click, not the preview, HTML or share link', async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      setClipboard({ writeText });
+      await openPage();
+      app.setTab('links'); fixture.detectChanges();
+      const button = element<HTMLButtonElement>('button[aria-label="Copy note text"]');
+      expect(button.textContent).toBe('Copy');
+      expect(writeText).not.toHaveBeenCalled();
+      button.click();
+      await fixture.whenStable(); fixture.detectChanges();
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(note.text);
+      expect(app.notePreview(note.text)).not.toBe(note.text);
+      expect(app.links()).toEqual([note]);
+      expect(api.setShare).not.toHaveBeenCalled();
+      expect(api.saveLink).not.toHaveBeenCalled();
+      expect(button.textContent).toBe('Copied');
+      expect(app.notice()).toEqual({ text: 'Note text copied.', error: false });
+    });
+
+    it('copies on HTTP LAN browsers without the Clipboard API and restores keyboard focus', async () => {
+      setClipboard(undefined);
+      let value = '';
+      const command = vi.fn(() => { value = (document.activeElement as HTMLTextAreaElement).value; return true; });
+      setCommand(command);
+      await openPage();
+      app.setTab('links'); fixture.detectChanges();
+      const button = element<HTMLButtonElement>('button[aria-label="Copy note text"]');
+      button.focus(); button.click();
+      await fixture.whenStable(); fixture.detectChanges();
+      expect(command).toHaveBeenCalledExactlyOnceWith('copy');
+      expect(value).toBe(note.text);
+      expect(document.activeElement).toBe(button);
+      expect(document.querySelector('.clipboard-copy-buffer')).toBeNull();
+      expect(app.copiedNoteId()).toBe(note.id);
+    });
+
+    it('falls back when browser clipboard permission is denied', async () => {
+      const writeText = vi.fn().mockRejectedValue(new Error('Permission denied'));
+      setClipboard({ writeText });
+      const command = vi.fn().mockReturnValue(true);
+      setCommand(command);
+      await openPage();
+      await app.copyNote(note);
+      expect(writeText).toHaveBeenCalledWith(note.text);
+      expect(command).toHaveBeenCalledWith('copy');
+      expect(app.notice().error).toBe(false);
+    });
+
+    it('reports failure honestly and removes temporary text when both methods fail', async () => {
+      setClipboard({ writeText: vi.fn().mockRejectedValue(new Error('Denied')) });
+      setCommand(vi.fn().mockReturnValue(false));
+      await openPage();
+      await app.copyNote(note);
+      expect(app.copiedNoteId()).toBeNull();
+      expect(app.copyingNoteId()).toBeNull();
+      expect(app.notice()).toMatchObject({ error: true });
+      expect(app.notice().text).toContain('copy it manually');
+      expect(document.querySelector('.clipboard-copy-buffer')).toBeNull();
+      expect(app.links()).toEqual([note]);
+    });
+
+    it('prevents overlapping copies and clears success feedback after two seconds', async () => {
+      let finish!: () => void;
+      const writeText = vi.fn().mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));
+      setClipboard({ writeText });
+      await openPage();
+      vi.useFakeTimers();
+      const copying = app.copyNote(note);
+      await app.copyNote({ id: 78, text: 'Another note' });
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(note.text);
+      expect(app.copyingNoteId()).toBe(note.id);
+      finish(); await copying;
+      expect(app.copiedNoteId()).toBe(note.id);
+      expect(app.copyingNoteId()).toBeNull();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(app.copiedNoteId()).toBeNull();
+    });
+  });
+
   it('opens the rename dialog from the file action and submits the new name', async () => {
     api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [{ name: 'a.txt', size: 1, image: false }] });
     const renameFile = vi.fn().mockResolvedValue({ name: 'renamed.txt' });

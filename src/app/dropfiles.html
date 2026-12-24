@@ -144,7 +144,7 @@
           </div>
           <ul class="saved-links">
             @for (item of links(); track itemKey(item)) {
-              <li>
+              <li [class.text-note]="!isLink(item)">
                 <input type="checkbox" [attr.aria-label]="'Select ' + (isLink(item) ? item.title : notePreview(item.text))" [checked]="selectedLinks().has(itemKey(item))" (change)="toggleLink(itemKey(item), $any($event.target).checked)">
                 @if (isLink(item)) {
                   <a [href]="item.url" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
@@ -153,6 +153,7 @@
                   <button class="note-preview" type="button" [title]="'Edit note'" (click)="openNoteEditor(item); editor.showModal()"
                     [innerHTML]="markdown(notePreview(item.text))"></button>
                   <button class="button link-action" type="button" (click)="openNoteEditor(item); editor.showModal()">Edit</button>
+                  <button class="button link-action note-copy" type="button" aria-label="Copy note text" title="Copy the full note text" [disabled]="copyingNoteId() !== null" (click)="copyNote(item)">{{ copyingNoteId() === item.id ? 'Copying…' : copiedNoteId() === item.id ? 'Copied' : 'Copy' }}</button>
                 }
                 <button class="icon-button" type="button" [title]="isShared(itemShareUrl(item)) ? 'Shared link enabled' : 'Share'" [attr.aria-label]="(isShared(itemShareUrl(item)) ? 'Shared link enabled for ' : 'Share ') + (isLink(item) ? item.title : notePreview(item.text))" (click)="openShare(itemShareUrl(item), shareDialog)"><svg><use [attr.href]="isShared(itemShareUrl(item)) ? '#shared' : '#share'"/></svg></button>
                 <button class="button danger link-action" type="button" (click)="deleteLinks([itemKey(item)])">Delete</button>

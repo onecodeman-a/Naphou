@@ -101,6 +101,9 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly editTitle = signal('');
   readonly editNoteText = signal('');
   readonly maxNoteLength = 4000;
+  readonly copyingNoteId = signal<number | null>(null);
+  readonly copiedNoteId = signal<number | null>(null);
+  private noteCopyTimer: ReturnType<typeof setTimeout> | undefined;
   readonly busy = signal(false);
   readonly dragging = signal(false);
   readonly folder = signal('Connecting to server…');
@@ -476,18 +479,35 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     }
   }
 
+  async copyNote(note: SavedNote) {
+    if (this.copyingNoteId() !== null) return;
+    this.copyingNoteId.set(note.id);
+    this.copiedNoteId.set(null);
+    if (this.noteCopyTimer) clearTimeout(this.noteCopyTimer);
+    try {
+      const copied = await this.copyText(note.text);
+      if (this.destroyed) return;
+      if (copied) {
+        this.copiedNoteId.set(note.id);
+        this.notice.set({ text: 'Note text copied.', error: false });
+        this.noteCopyTimer = setTimeout(() => this.copiedNoteId.set(null), 2000);
+      } else {
+        this.notice.set({ text: 'Could not copy automatically. Open the note, select its text and copy it manually.', error: true });
+      }
+    } finally { this.copyingNoteId.set(null); }
+  }
+
+  private async copyText(text: string): Promise<boolean> {
+    try {
+      if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+    } catch { /* HTTP LAN browsers/permission denials may need the selection fallback. */ }
+    return this.copyWithSelection(text);
+  }
+
   async copyShareLink() {
     if (!this.shareEnabled()) return;
     const absolute = this.shareUrl();
-    let copied = false;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(absolute);
-        copied = true;
-      }
-    } catch { /* Fall back to a selection copy below. */ }
-    if (!copied) copied = this.copyWithSelection(absolute);
-    if (copied) {
+    if (await this.copyText(absolute)) {
       this.shareCopied.set(true);
       return;
     }
@@ -499,7 +519,10 @@ export class DropfilesComponent implements OnInit, OnDestroy {
 
   private copyWithSelection(text: string) {
     const container = document.querySelector('dialog[open]') ?? document.body;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const input = document.createElement('textarea');
+    input.className = 'clipboard-copy-buffer';
+    input.tabIndex = -1;
     input.value = text;
     input.setAttribute('readonly', '');
     input.style.position = 'fixed';
@@ -508,14 +531,14 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     input.style.width = '1px';
     input.style.height = '1px';
     input.style.opacity = '0';
-    container.appendChild(input);
-    input.focus();
-    input.select();
-    input.setSelectionRange(0, text.length);
-    let copied = false;
-    try { copied = document.execCommand('copy'); } catch { copied = false; }
-    input.remove();
-    return copied;
+    try {
+      container.appendChild(input);
+      input.focus();
+      input.select();
+      input.setSelectionRange(0, text.length);
+      return document.execCommand('copy');
+    } catch { return false; }
+    finally { input.remove(); previousFocus?.focus({ preventScroll: true }); }
   }
 
   notePreview(text: string) { return text.length > 120 ? `${text.slice(0, 120)}...` : text; }
@@ -615,6 +638,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
 
   ngOnDestroy() {
     this.destroyed = true;
+    if (this.noteCopyTimer) clearTimeout(this.noteCopyTimer);
     if (this.settingsPoll) clearInterval(this.settingsPoll);
     for (const entry of this.entries()) this.release(entry);
   }
