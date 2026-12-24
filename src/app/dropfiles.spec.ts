@@ -117,11 +117,14 @@ describe('Dropfiles', () => {
     await pending;
   });
 
-  it('selects the persisted folder in the open folder dropdown', async () => {
+  it('selects the persisted folder in the folder sidebar', async () => {
+    api.folderTree.mockResolvedValue([{ path: 'Other', depth: 0 }, { path: 'Trips', depth: 0 }]);
     api.state.mockResolvedValue({ tab: 'files', folder: 'Trips', view: 'list' });
     api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [], folders: ['Other', 'Trips'] });
     await openPage();
-    expect(element<HTMLButtonElement>('.folder-picker-trigger').textContent).toContain('Trips');
+    expect(element<HTMLButtonElement>('.folder-navigation [aria-current="location"]').textContent).toContain('Trips');
+    expect(element('.folder-picker')).toBeNull();
+    expect(element('[aria-label="Folder settings"]')).not.toBeNull();
   });
 
   it('shows server storage locations and folder sizes on the settings page', async () => {
@@ -248,11 +251,8 @@ describe('Dropfiles', () => {
     await fixture.whenStable();
     fixture.detectChanges();
     expect(api.group).toHaveBeenCalledWith('', 'Summer plans', [image.name, notes.name]);
-    expect(app.entries()).toHaveLength(0);
-    expect(app.subfolders()).toEqual(['Summer plans']);
-    app.chooseFolder('Summer plans');
-    await fixture.whenStable();
-    fixture.detectChanges();
+    expect(app.currentFolder()).toBe('Summer plans');
+    expect(app.entries()).toHaveLength(2);
     expect(api.images).toHaveBeenLastCalledWith('Summer plans');
     expect(app.entries().map(entry => entry.previewUrl)).toEqual(['/api/image?name=beach+photo.png&folder=Summer+plans', undefined]);
     app.addFiles([notes]);

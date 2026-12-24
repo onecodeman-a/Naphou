@@ -29,7 +29,19 @@
       <div class="topbar-actions"><span class="privacy"><svg><use href="#lock"/></svg> Local network</span><div class="account-menu"><button type="button" class="icon-button menu-button" aria-label="Open menu" [attr.aria-expanded]="menuOpen()" (click)="menuOpen.update(open => !open)"><svg><use href="#menu"/></svg></button>@if (menuOpen()) { <div class="menu-panel"><button type="button" (click)="setTab('settings')">Settings</button><button class="menu-logout" type="button" (click)="logout()">Log out</button></div> }</div></div>
     </div>
   </header>
-  <main [class.settings-page]="activeTab() === 'settings'">
+  <main [class.settings-page]="activeTab() === 'settings'" [class.files-page]="activeTab() === 'files'">
+    @if (activeTab() === 'files') {
+      <aside class="folder-sidebar" aria-label="Folder navigation">
+        <h2>Folders</h2>
+        <nav class="folder-navigation" aria-label="Folder structure">
+          <button type="button" [attr.aria-current]="!currentFolder() ? 'location' : null" [disabled]="busy() || loading()" (click)="chooseFolder('')"><svg><use href="#folder"/></svg><span>Root</span></button>
+          @for (node of folderTree(); track node.path) {
+            <button type="button" [attr.aria-current]="node.path === currentFolder() ? 'location' : null" [style.padding-left.px]="24 + node.depth * 16" [title]="node.path" [disabled]="busy() || loading()" (click)="chooseFolder(node.path)"><svg><use href="#folder"/></svg><span>{{ node.path.split('/').at(-1) }}</span></button>
+          }
+        </nav>
+      </aside>
+    }
+    <div class="main-content">
     <nav class="tabs" aria-label="Content tabs">
       <button type="button" [class.active]="activeTab() === 'files'" (click)="setTab('files')">Files</button>
       <button type="button" [class.active]="activeTab() === 'links'" (click)="setTab('links')">Notes</button>
@@ -145,29 +157,21 @@
     <section class="destination" aria-labelledby="destination-title">
       <span class="tile"><svg><use href="#folder"/></svg></span>
       <div class="destination-copy">
-        <h2 id="destination-title">Root</h2>
+        <h2 id="destination-title">{{ currentFolder().split('/').at(-1) || 'Root' }}</h2>
         <p id="folder-label">{{ folder() }}{{ currentFolder() ? ' / ' + currentFolder() : '' }}</p>
       </div>
-      <div class="folder-controls">
-        <button type="button" class="create-folder-trigger" aria-label="Create folder" title="Create folder" [disabled]="busy() || loading()" (click)="showCreateFolder(createFolderDialog)"><svg><use href="#plus"/></svg></button>
-        <div class="folder-picker">
-          <span class="folder-picker-label">Open folder</span>
-        <button type="button" class="folder-picker-trigger" aria-label="Choose folder" [attr.aria-expanded]="folderMenuOpen()" [disabled]="busy() || loading()" (click)="folderMenuOpen.update(open => !open)">
-          {{ currentFolder() ? currentFolder().split('/').join(' / ') : 'Root' }} <span aria-hidden="true">▾</span>
-        </button>
-        @if (folderMenuOpen()) {
-          <div class="folder-picker-menu" role="listbox" aria-label="Folders">
-            <button type="button" role="option" [attr.aria-selected]="!currentFolder()" (click)="chooseFolder('')">Root</button>
-            @for (node of folderTree(); track node.path) {
-              <button type="button" role="option" [attr.aria-selected]="node.path === currentFolder()" [style.padding-left.px]="12 + node.depth * 16" (click)="chooseFolder(node.path)">{{ node.path.split('/').at(-1) }}</button>
-            }
-          </div>
-        }
+      <button type="button" class="button settings-button" aria-label="Folder settings" [disabled]="busy() || loading()" (click)="folderSettingsDialog.showModal()">Settings</button>
+      <dialog #folderSettingsDialog class="create-folder-dialog" (click)="$event.target === folderSettingsDialog && folderSettingsDialog.close()">
+        <div class="create-folder-dialog-form">
+          <h2>Folder settings</h2>
+          <p>Manage <strong>{{ currentFolder() || 'Root' }}</strong>.</p>
+          <button type="button" class="button" (click)="folderSettingsDialog.close(); showCreateFolder(createFolderDialog)">Create folder</button>
+          @if (currentFolder()) {
+            <button type="button" class="button danger" (click)="folderSettingsDialog.close(); requestFolderDelete(deleteFolderDialog)">Delete current folder…</button>
+          }
+          <div class="create-folder-actions"><button type="button" class="button" (click)="folderSettingsDialog.close()">Close</button></div>
         </div>
-        @if (currentFolder()) {
-          <button type="button" class="create-folder-trigger delete-folder-trigger" aria-label="Delete current folder" title="Delete current folder" [disabled]="busy() || loading()" (click)="requestFolderDelete(deleteFolderDialog)"><svg><use href="#trash"/></svg></button>
-        }
-      </div>
+      </dialog>
       <dialog #createFolderDialog class="create-folder-dialog" (click)="$event.target === createFolderDialog && createFolderDialog.close()" (close)="newFolderName.set('')">
         <form method="dialog" class="create-folder-dialog-form" (submit)="$event.preventDefault(); createAndOpenFolder(createFolderDialog)">
           <h2>Create folder</h2>
@@ -293,6 +297,7 @@
         </div>
       </form>
     </dialog>
+    </div>
   </main>
   <dialog #shareDialog class="share-dialog" aria-labelledby="share-dialog-title" (close)="closeShare()" (click)="onBackdrop($event, shareDialog)">
     <div class="share-dialog-body">

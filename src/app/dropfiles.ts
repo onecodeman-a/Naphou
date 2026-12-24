@@ -615,7 +615,13 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     this.busy.set(true);
     try {
       const destination = this.currentFolder() ? `${this.currentFolder()}/${name}` : name;
-      await this.api.createFolder(name, this.currentFolder());
+      const created = await this.api.createFolder(name, this.currentFolder());
+      // Make the new folder selectable immediately; refresh from the server to
+      // reconcile the tree (including any concurrently-created folders).
+      this.folderTree.update(tree => tree.some(node => node.path === created.path)
+        ? tree
+        : [...tree, { path: created.path, depth: created.path.split('/').length - 1 }]
+          .sort((a, b) => a.path.localeCompare(b.path)));
       await Promise.all([
         this.refreshFolderTree(),
         this.api.folderSizes().then(sizes => this.folderSizes.set(sizes)).catch(() => {}),
@@ -728,6 +734,11 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       }
       const text = `Moved ${moved.length} ${moved.length === 1 ? 'file' : 'files'} to ${target || this.folder()}.`;
       this.notice.set({ text: failed.length ? `${text} Couldn’t move ${failed.length}.` : text, error: failed.length > 0 });
+      if (moved.length && !failed.length && target) {
+        // Let openFolder run after the move operation releases its busy guard.
+        this.busy.set(false);
+        await Promise.all([this.refreshFolderTree(), this.openFolder(target)]);
+      }
     } catch (error) {
       this.notice.set({ text: error instanceof Error ? error.message : 'Could not move the selected files.', error: true });
     } finally {
