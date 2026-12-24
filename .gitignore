@@ -7,3 +7,10 @@
 .dropfiles-data.sqlite-*
 
 /coverage/
+
+# Deployment secrets (keep example templates trackable).
+.env
+.env.*
+!.env.example
+/secrets/
+*.secret

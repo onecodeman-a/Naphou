@@ -2,7 +2,6 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
 const KEY_LENGTH = 64;
 export const DEFAULT_USERNAME = 'admin';
-export const DEFAULT_PASSWORD = 'naphou';
 
 export function passwordRecord(password, mustChange = false) {
   const salt = randomBytes(16);

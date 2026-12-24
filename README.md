@@ -1,12 +1,22 @@
 # Naphou
 
-Naphou is an Angular web app served by a small Node.js backend. It saves uploads on the host and shows saved images to every visitor. Access is protected by a sign-in, but the built-in server uses HTTP, so use it only on a trusted local network unless placed behind a properly configured TLS reverse proxy.
+Naphou is an Angular web app served by a small Node.js backend. It saves uploads on the host. Sign-in protects private files, notes and management APIs; explicitly enabled share links allow anonymous access to their targets. The built-in server uses HTTP. Use it only on a trusted local network unless placed behind a properly configured TLS reverse proxy. The security-hardening milestone is partial, not an internet-readiness certification.
 
 ## Run on your local network
 
 ### Sign-in and password security
 
-The first launch creates the `admin` account with the temporary password `naphou`. You must change it at first sign-in; choose a password with at least 12 characters. The password is stored as a scrypt hash in the SQLite database `saved-files/.dropfiles-data.sqlite` (mode `0600`), not in the repository. Sessions expire after 12 hours and are stored in SQLite, so sign-in survives a server restart. Login is rate-limited.
+New installations have **no default password**. Before the first launch, create a private password file **outside the upload folder** (for example using a password manager/editor with restrictive permissions), containing a unique 12–1024 character password on one line. On POSIX systems use `chmod 600 /private/path/admin-password`, then:
+
+```sh
+ADMIN_PASSWORD_FILE=/private/path/admin-password npm start
+```
+
+Alternatively, create your upload directory and run `npm run change-password -- --folder /path/to/uploads` in an interactive terminal to initialize it securely, then start with that same `--folder`. The secret-file bootstrap requires a change at first sign-in; the interactive setup sets your chosen password directly. Never put passwords in CLI arguments, shell history, source files, or images. Bootstrap is used only when no credential exists; it never overrides an existing password and the mount can be removed afterwards.
+
+Existing SQLite installations keep their credentials and data. If an old installation still uses the legacy default password, reset it with the interactive password CLI before HTTPS deployment mode; that mode refuses to start with the legacy default. No real data is migrated automatically.
+
+The password is stored as a scrypt hash in `saved-files/.dropfiles-data.sqlite` (mode `0600`). Sessions expire after 12 hours and survive server restart. Password changes/resets revoke **all previous sessions** atomically; an in-app change issues a replacement cookie for the current browser. After first-run setup, the password-change API also requires `currentPassword`. Login has bounded per-peer throttling (5 failures trigger a 60-second lockout) and a process-wide 100-attempt/minute limit; forwarded client-IP headers are not trusted. Restarting resets these in-memory limits. Add reverse-proxy abuse controls for public deployments.
 
 To change the password from the server terminal later, run `npm run change-password`. For a non-default upload folder, pass it after `--`:
 
@@ -14,11 +24,11 @@ To change the password from the server terminal later, run `npm run change-passw
 npm run change-password -- --folder /path/to/uploads
 ```
 
-This securely prompts for the new password without echoing it. Restart Naphou after changing it with the script. The app's built-in server uses HTTP; use it only on a trusted LAN or localhost. For untrusted networks, place it behind a TLS reverse proxy and prevent direct access to the app port.
+This securely prompts for the new password without echoing it and revokes existing sessions. A running server reads the updated credential without needing a restart. The app's built-in server uses HTTP; use it only on a trusted LAN or localhost. For untrusted networks, place it behind a TLS reverse proxy and prevent direct access to the app port.
 
 ### Requirements
 
-- Node.js 22.5 or newer and npm (uses the built-in `node:sqlite` module)
+- Node.js 24 and npm recommended (tested with Node `24.22.1`, npm `12.2.3`). The old Node 22.5 minimum is insufficient for Angular and unflagged `node:sqlite`; other runtime versions have not been validated here.
 
 ### Start the server
 
@@ -82,8 +92,8 @@ The server keeps runtime metadata and app status in a SQLite database at `.dropf
 
 ```sh
 npm ci
-npm test
 npm run build
+npm test
 ```
 
 For development with hot refresh, run:
@@ -94,7 +104,7 @@ npm run dev
 
 This starts the backend on `http://127.0.0.1:8000` with Node's watch mode (restarting automatically when server files change) and the Angular dev server with live reload/HMR on `http://localhost:4200`. Open `http://localhost:4200`; `/api` requests are proxied to the backend automatically. Stop both processes with **Ctrl+C**.
 
-Frontend source and unit tests are in `src/`; Node backend integration tests are in `server.test.mjs`. `npm test` runs both suites. After changing the frontend for a regular server run, rebuild with `npm run build` before starting/restarting the Node.js server. The server serves the generated app from `dist/naphou/browser/`.
+Frontend source and unit tests are in `src/`; Node backend integration and negative security tests are in `server.test.mjs` and `security.test.mjs`. `npm test` runs all suites using disposable data and synthetic bootstrap secrets. Build first on a clean checkout: backend tests need the generated Angular files. After changing the frontend for a regular server run, rebuild with `npm run build` before starting/restarting the Node.js server. The server serves the generated app from `dist/naphou/browser/`.
 
 ## Features
 
@@ -121,4 +131,26 @@ Frontend source and unit tests are in `src/`; Node backend integration tests are
 
 ## Access and privacy
 
-This app is intended for a trusted local network, not public hosting. Anyone who can reach the server can browse, download, upload, move, or permanently delete files and can view or edit saved notes and links. Use firewall rules and network access accordingly.
+Private APIs require the single admin's session and completion of first-login setup. Anyone with an **enabled share link** can access that item anonymously. This remains a single-admin instance, not multi-user isolation. Existing share links are still predictable path/ID-based URLs: they are **not secret tokens**. Set `PUBLIC_SHARING_ENABLED=false` to make all shares private and reject enabling new public shares without deleting stored flags. Re-enabling it restores previously enabled shares. Random-token/expiry migration is deferred pending owner approval because it would invalidate existing links.
+
+### HTTPS reverse-proxy deployment policy
+
+Do not expose the Node port directly to the internet. Terminate TLS at a managed reverse proxy, restrict backend access with firewall/container networking, and overwrite (never append or pass through) `X-Forwarded-Proto` from the proxy's actual TLS connection. Configure:
+
+```sh
+PUBLIC_BASE_URL=https://files.example.com \
+REQUIRE_HTTPS=true \
+TRUSTED_PROXY=127.0.0.1 \
+PUBLIC_SHARING_ENABLED=false \
+npm start
+```
+
+Replace the origin and proxy address with your actual deployment values; this example does not deploy or enable a public listener. `TRUSTED_PROXY` is a comma-separated list of **exact peer IP addresses**, not a boolean, wildcard, hostname or CIDR. It must name the proxy IP seen by Node, which may differ inside containers. Trusting loopback assumes other local processes are trusted. HTTPS mode requires an HTTPS canonical origin and a proxy list, returns 426 for requests without verified TLS provenance, and sets Secure cookies and HSTS. Arbitrary forwarded Host/IP/proto headers cannot change the configured origin or peer identity. The configured canonical host is allowed alongside the existing local bind host; other Host values fail.
+
+State-changing requests reject mismatched Origin and cross-site Fetch Metadata headers. Auth POSTs (including logout) require `Content-Type: application/json`; other mutations retain their custom upload-header requirement. Non-browser clients without Origin are supported with these content-type/custom-header protections. Explicit additional same-site frontend origins can be listed in `TRUSTED_ORIGINS` as comma-separated HTTP(S) origins (no paths, credentials, queries or wildcards). The development launcher supplies only localhost/127.0.0.1 port 4200 defaults; do not use it publicly. Do not enable permissive CORS at a reverse proxy.
+
+Responses add CSP, anti-framing, no-sniff, no-referrer, no-store and restrictive permissions headers. CSP allows inline styles for Angular bindings, but not inline/eval scripts; Angular's built-in sanitization remains enabled. Shared image pages fetch a separately authorized, streamed image instead of embedding all bytes in HTML. Image previews are sandboxed, and downloads use attachment disposition. `GET /healthz` returns only `{ "ok": true }` after a database read and obeys the Host/HTTPS policy.
+
+Requests have a 16 KiB header cap, 15-second header timeout, 300-second request-body timeout, 30-second socket inactivity timeout and 5-second keep-alive timeout. Slow/idle uploads may be interrupted; the 256 MiB per-file limit is unchanged. Store deployment secrets outside upload storage and keep filesystem access private to the service/operator. Parent and leaf symlinks are rejected; descriptor-based no-follow reads reduce races on platforms supporting that flag, but these checks are **not a sandbox against a hostile process concurrently rewriting the storage tree**. Windows filesystem behavior and a real browser/proxy walkthrough remain unverified.
+
+See `docs/IMPLEMENTATION-STATUS.md` for completed checks and open risks. Remaining public-readiness work includes opaque expiring shares, separate metadata/upload storage, backup/restore verification, deployment validation and dependency-advisory remediation. No independent security audit or public-hosting approval is claimed.

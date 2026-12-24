@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,12 +9,21 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
+
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const headers = { 'X-Dropfiles-Upload': '1', 'Content-Type': 'application/json' };
+const bootstrapPassword = 'synthetic-bootstrap-password';
+async function fixtureEnv(temp, overrides = {}) {
+  const env = { ...process.env };
+  for (const name of ['ADMIN_PASSWORD_FILE', 'REQUIRE_HTTPS', 'PUBLIC_BASE_URL', 'TRUSTED_PROXY', 'TRUSTED_ORIGINS', 'PUBLIC_SHARING_ENABLED']) delete env[name];
+  const secret = path.join(temp, 'admin.secret');
+  await writeFile(secret, bootstrapPassword + '\n', { mode: 0o600 });
+  return { ...env, ADMIN_PASSWORD_FILE: secret, ...overrides };
+}
 
 test('Node backend supports the app API and serves the frontend', async t => {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'dropfiles-test-'));
-  const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--bind', '127.0.0.1', '--port', '0', '--folder', path.join(temp, 'data')], { cwd: ROOT });
+  const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--bind', '127.0.0.1', '--port', '0', '--folder', path.join(temp, 'data')], { cwd: ROOT, env: await fixtureEnv(temp) });
   let output = '';
   child.stdout.on('data', chunk => { output += chunk.toString(); });
   child.stderr.on('data', chunk => { output += chunk.toString(); });
@@ -52,13 +61,14 @@ test('Node backend supports the app API and serves the frontend', async t => {
   assert.equal(downloadRedirect.headers.get('location'), '/?next=%2Fapi%2Fdownload%3Fname%3Dnote.txt');
   assert.deepEqual(await (await get('/api/auth/status')).json(), { authenticated: false, mustChangePassword: false });
   assert.equal((await postJson('/api/links', { url: 'https://example.test/blocked' })).status, 401);
-  const login = await get('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'naphou' }) });
+  const login = await get('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: bootstrapPassword }) });
   assert.equal(login.status, 200);
   cookie = login.headers.get('set-cookie').split(';')[0];
   assert.deepEqual(await login.json(), { mustChangePassword: true });
   assert.equal((await get('/api/links')).status, 401);
   const changed = await get('/api/auth/change-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'a-secure-test-password' }) });
   assert.equal(changed.status, 200);
+  cookie = changed.headers.get('set-cookie').split(';')[0];
   assert.equal((await get('/api/links')).status, 200);
   assert.deepEqual(await (await get('/api/links')).json(), []);
   assert.deepEqual(await (await get('/api/folders')).json(), []);
@@ -113,11 +123,15 @@ test('Node backend supports the app API and serves the frontend', async t => {
   assert.equal(sharedImage.status, 200);
   assert.match(sharedImage.headers.get('content-type'), /^text\/html/);
   const sharedImagePage = await sharedImage.text();
-  assert.match(sharedImagePage, /<img[^>]+data:image\/png;base64,/);
+  assert.match(sharedImagePage, /<img[^>]+\/share\/image\?name=pixel\.png&amp;raw=1/);
+  const sharedImageBytes = await fetch(base + imageShareKey + '&raw=1');
+  assert.equal(sharedImageBytes.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await sharedImageBytes.arrayBuffer()), png);
   assert.match(sharedImagePage, /pixel\.png/);
   assert.equal((await postJson('/api/share', { key: imageShareKey, enabled: false })).status, 200);
   assert.deepEqual(await (await get(`/api/share?key=${encodeURIComponent(imageShareKey)}`)).json(), { key: imageShareKey, enabled: false });
   assert.equal((await fetch(base + imageShareKey, { redirect: 'manual' })).status, 302);
+  assert.equal((await fetch(base + imageShareKey + '&raw=1', { redirect: 'manual' })).status, 302);
 
   const fileShareKey = '/share/file?name=note.txt';
   assert.equal((await postJson('/api/share', { key: fileShareKey, enabled: true })).status, 200);
@@ -237,7 +251,7 @@ test('persists sessions, files, notes, links, shares, and app state across resta
     await rm(temp, { recursive: true, force: true });
   });
   const start = async () => {
-    const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--bind', '127.0.0.1', '--port', '0', '--folder', dataFolder], { cwd: ROOT });
+    const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--bind', '127.0.0.1', '--port', '0', '--folder', dataFolder], { cwd: ROOT, env: await fixtureEnv(temp) });
     children.push(child);
     let output = '';
     child.stdout.on('data', chunk => { output += chunk.toString(); });
@@ -253,10 +267,12 @@ test('persists sessions, files, notes, links, shares, and app state across resta
   let base = await start();
   let cookie = '';
   const call = (route, init = {}) => fetch(base + route, { ...init, headers: { ...(init.headers ?? {}), ...(cookie ? { Cookie: cookie } : {}) } });
-  const login = await call('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'naphou' }) });
+  const login = await call('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: bootstrapPassword }) });
   assert.equal(login.status, 200);
   cookie = login.headers.get('set-cookie').split(';')[0];
-  assert.equal((await call('/api/auth/change-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'another-secure-password' }) })).status, 200);
+  const changed = await call('/api/auth/change-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'another-secure-password' }) });
+  assert.equal(changed.status, 200);
+  cookie = changed.headers.get('set-cookie').split(';')[0];
   const state = { tab: 'links', folder: '', view: 'tiles' };
   assert.equal((await call('/api/state', { method: 'PUT', headers, body: JSON.stringify(state) })).status, 200);
   assert.equal((await call('/api/links', { method: 'POST', headers, body: JSON.stringify({ url: 'https://example.test/persisted' }) })).status, 201);
@@ -280,7 +296,7 @@ test('persists sessions, files, notes, links, shares, and app state across resta
   assert.equal(await readFile(path.join(dataFolder, 'persistent.txt'), 'utf8'), 'persistent bytes');
   assert.deepEqual(await (await call(`/api/share?key=${encodeURIComponent(shareKey)}`)).json(), { key: shareKey, enabled: true });
   assert.match(await (await fetch(base + shareKey)).text(), /Persistent <strong>note<\/strong>/);
-  const loggedOut = await call('/api/auth/logout', { method: 'POST' });
+  const loggedOut = await call('/api/auth/logout', { method: 'POST', headers, body: '{}' });
   assert.equal(loggedOut.status, 200);
   assert.equal((await call('/api/notes')).status, 401);
   const oldPassword = await call('/api/auth/login', {

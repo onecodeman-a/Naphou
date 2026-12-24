@@ -2,12 +2,57 @@
 
 ## Resume here
 
-- **Milestone:** Phase 0 complete (baseline established with documented risks); Phase 1 not started.
-- **Inspected baseline:** `160194f` on `main` (`Add folder sidebar and settings dialog, refresh navigation after moves`).
+- **Milestone:** Phase 0 complete; security hardening implemented as a bounded, partial Phase 2 slice at the owner's explicit request. Phase 1 remains unimplemented; full Phase 2/public-readiness gates are not complete.
+- **Implementation baseline:** `35b185f`; initial source baseline `160194f` on `main`.
 - **Recorded:** 2026-12-24.
-- **Next task:** Review the small Phase 1 sequence below and confirm the intended Docker-capable deployment target. Do not migrate real data or replace existing public links without owner approval.
-- No application behavior, dependencies, database schema, runtime data, credentials, license, deployment, or public access settings changed in Phase 0.
-- No push, publication, or deployment performed. The pre-existing, untracked root `AGENT-PLAN.md` is owner input, not part of the baseline implementation commit.
+- **Next task:** Obtain approval for disruptive opaque-token/expiry share migration; arrange authorized browser/proxy verification and address remaining dependency advisories. Resume Phase 1 storage/layout work separately. Do not migrate real data or invalidate public links implicitly.
+- Production uploads, database, credentials and share flags were not opened or modified. No schema migration, dependency upgrade, license change, push, publication or deployment performed.
+- The pre-existing, untracked root `AGENT-PLAN.md` is owner input, not part of implementation commits.
+
+## Security hardening implemented after Phase 0
+
+The owner explicitly requested security work next, changing the original phase order. This is not a claim that every Phase 2 checkbox or the Phase 1 prerequisites have passed.
+
+### Changes
+
+- Removed new-install default credentials. `ADMIN_PASSWORD_FILE` must contain a 12–1024 character one-line password and resolve outside the upload root. It is consulted only for initialization; existing credentials are preserved even if the original secret mount is gone. The interactive password CLI can also securely initialize an instance. HTTPS mode refuses a legacy default password.
+- Password updates and session revocation are one SQLite transaction. In-app changes rotate the current cookie, invalidate all previous sessions and require the current password after forced setup. Password CLI resets revoke sessions and are observed by a running server without restarting it. Expected-credential checks inside write transactions reject stale in-flight logins/password changes after a concurrent reset. Existing session token format and 12-hour expiry remain compatible.
+- Added exact Origin checking and cross-site Fetch Metadata rejection before all mutations. Auth POSTs require JSON, including logout, preventing form/plain-text login CSRF. Other mutation routes retain the custom-header defense. CLI requests without Origin remain supported; no permissive CORS added. Auth JSON bodies are bounded at 16 KiB; invalid/null/array bodies are rejected.
+- Added validated HTTPS/proxy policy: HTTPS canonical origin, explicit peer IP allowlist, no wildcard/CIDR trust, and exact single `X-Forwarded-Proto: https` only from trusted peers. Secure cookies and HSTS in HTTPS mode; direct HTTP is rejected. Forwarded Host/client-IP headers do not control identity or origin. The configured public Host joins the explicit existing host allowlist.
+- Bounded login-failure memory to 1,024 peer entries with expiry and five-failure lockouts. Added 100 attempts/minute process-wide ceiling and Retry-After. Limits use socket peers, never spoofable forwarded client IPs; reverse proxies aggregate their clients and need their own abuse controls.
+- Moved URL parsing/decoding behind error handling; malformed paths return 400 without taking down the process. JSON body parsing rejects non-object payloads.
+- Checked every download/image/share parent folder for symlinks, not just the final entry. Streams open with no-follow flags and downloads/previews use a checked descriptor, preventing final-link replacement between checking and reading on supporting platforms. Shared image HTML now points to a separately reauthorized streaming response on the same legacy share path (`raw=1`), instead of reading/base64-embedding an entire upload. Revocation applies to the raw endpoint too.
+- Added `PUBLIC_SHARING_ENABLED=false`: existing links become private, API reports effective disabled state, and attempts to enable public access fail. Stored flags are retained for explicit operator re-enablement. Default remains compatible with existing installations; no links were invalidated or made public by this implementation.
+- Added CSP, no-sniff, no-store, anti-framing, referrer and permissions headers; retained sandboxed image responses and attachment downloads. Inline styles remain allowed for Angular bindings; inline/eval scripts are not. Angular sanitization remains enabled.
+- Set explicit HTTP header/body/idle/keep-alive limits and bounded header size. Added `/healthz` with a database probe and only `{ok:true}` output; Host/HTTPS policy still applies. File-stream errors/client disconnects clean up streams.
+- Ignored `.env` variants and secret files (not example templates), corrected README/privacy/footer statements, documented secure bootstrap, safe upgrades and proxy settings, and limited development-origin defaults to the dev launcher.
+
+### Verification
+
+Executed on Node `24.22.1` / npm `12.2.3`, only with synthetic disposable fixtures:
+
+- `node --test server.test.mjs security.test.mjs`: **12 passed**, including the 3 existing nested compatibility subtests.
+- `npm test`: **22 Angular tests passed; 12 Node tests passed**.
+- `npm run build`: **passed**, with the same two pre-existing NG8102 template warnings.
+- `git diff --check`: **passed** after changes.
+- `npm audit --omit=dev`: **passed, 0 reported production-dependency vulnerabilities** (not a security certification).
+
+Negative tests cover missing/weak/in-upload bootstrap secrets, existing-credential preservation, expired sessions, current-password checks, multiple-session revocation/rotation, online reset, wrong origin/Fetch Metadata/content type, malformed/null/oversized auth input, private API authorization, malformed paths, bad Host, spoofed forwarding headers, HTTPS/proxy failures, Secure/HSTS/logout cookies, concurrent login throttling, stale-credential write rejection, parent/leaf symlinks, encoded traversal, declared oversized uploads, sandbox headers, escaped shared-note active content, global sharing policy and raw-image revocation. Existing file/ZIP/folder/notes/settings/state/restart regressions still pass. No runtime/dependency version changes were made.
+
+Official documentation consulted: Node 24 HTTP timeout/header APIs and filesystem no-follow/descriptor stream APIs, Angular sanitization/CSP guidance, and MDN cookie attributes. References: https://nodejs.org/docs/latest-v24.x/api/http.html ; https://nodejs.org/docs/latest-v24.x/api/fs.html ; https://angular.dev/best-practices/security ; https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie/SameSite . No new dependency selected.
+
+### Still open / deliberately not claimed
+
+- Predictable legacy share links and lack of expiry remain. Replacing them needs owner approval and an explicit compatibility/migration policy; do not label these links secret capabilities.
+- Metadata still lives inside upload storage. Dot names remain blocked, but arbitrary non-dot files placed there are ordinary user content. Settings still exposes server paths to the authenticated single admin. Separate directories and backup/restore await Phase 1.
+- Filesystem checks are not a sandbox against a hostile local process concurrently replacing parent directories or adding hard links. Keep the upload tree private to the operator/service. Windows behavior is untested. No public browser/proxy deployment or automated CSP browser enforcement test performed; proxy tests use synthetic local HTTP requests.
+- Login limits are process-local and reset at restart; scrypt/SQLite are synchronous. No distributed limits or load/concurrency hardening certification. Request timeouts can interrupt very slow uploads.
+- Dependency advisories from Phase 0 remain unremediated; no blanket audit fix or major framework upgrade. Docker daemon access is still unavailable; no image/deployment or restore gate verified.
+- Opaque-share expiry/revocation migration, full MIME sniffing, broader active-content/browser testing, encrypted backup/provider secrets, data-layout work, operations/recovery and independent security review remain future work. This is **not yet an internet-ready release**.
+
+## Historical Phase 0 findings
+
+The remaining sections record the original baseline before hardening; the current changes and open risks above supersede their security findings.
 
 ## Inspection and differences from the plan
 

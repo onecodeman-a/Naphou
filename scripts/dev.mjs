@@ -8,6 +8,7 @@ const ng = path.join(ROOT, 'node_modules', '@angular', 'cli', 'bin', 'ng.js');
 const children = [
   spawn(process.execPath, ['--watch', path.join(ROOT, 'server.mjs'), '--bind', '127.0.0.1', '--port', '8000'], {
     cwd: ROOT, stdio: 'inherit',
+    env: { ...process.env, TRUSTED_ORIGINS: process.env.TRUSTED_ORIGINS ?? 'http://localhost:4200,http://127.0.0.1:4200' },
   }),
   spawn(process.execPath, [ng, 'serve', '--port', '4200', '--proxy-config', path.join(ROOT, 'proxy.conf.json')], {
     cwd: ROOT, stdio: 'inherit',

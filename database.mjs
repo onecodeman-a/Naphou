@@ -1,8 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
-import { chmodSync } from 'node:fs';
+import { chmodSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { DEFAULT_PASSWORD, passwordRecord } from './auth.mjs';
+import { passwordRecord } from './auth.mjs';
 
 export const DATABASE_FILENAME = '.dropfiles-data.sqlite';
 export const databasePath = folder => path.join(folder, DATABASE_FILENAME);
@@ -10,7 +10,7 @@ export const databasePath = folder => path.join(folder, DATABASE_FILENAME);
 const now = () => new Date().toISOString();
 const sessionHash = token => createHash('sha256').update(token).digest('hex');
 
-export function openDatabase(folder) {
+export function openDatabase(folder, { initialPassword, passwordFile = process.env.ADMIN_PASSWORD_FILE } = {}) {
   const file = databasePath(folder);
   const sqlite = new DatabaseSync(file);
   try { chmodSync(file, 0o600); } catch { /* Best effort on platforms without POSIX modes. */ }
@@ -110,19 +110,40 @@ export function openDatabase(folder) {
   const enableShareStatement = sqlite.prepare('INSERT INTO shares (key, created_at) VALUES (?, ?) ON CONFLICT(key) DO NOTHING');
   const disableShareStatement = sqlite.prepare('DELETE FROM shares WHERE key = ?');
 
-  function writeAuthRecordRecord(record) {
-    upsertAuthStatement.run(record.salt, record.hash, record.mustChange ? 1 : 0, now());
+  function writeAuthRecordRecord(record, replacementSession, expectedHash) {
+    return transaction(() => {
+      if (expectedHash !== undefined && getAuthStatement.get()?.hash !== expectedHash) return false;
+      upsertAuthStatement.run(record.salt, record.hash, record.mustChange ? 1 : 0, now());
+      sqlite.exec('DELETE FROM sessions');
+      if (replacementSession) insertSessionStatement.run(sessionHash(replacementSession.token), replacementSession.expiresAt, now());
+      return true;
+    });
   }
 
   function ensureAuthRecord() {
     const existing = getAuthStatement.get();
     if (existing) return { salt: existing.salt, hash: existing.hash, mustChange: Boolean(existing.must_change) };
-    const record = passwordRecord(DEFAULT_PASSWORD, true);
+    let password = initialPassword;
+    if (password === undefined && passwordFile) {
+      const secret = realpathSync(passwordFile);
+      const root = realpathSync(folder);
+      const relative = path.relative(root, secret);
+      if (relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))) {
+        throw new Error('ADMIN_PASSWORD_FILE must be outside the upload folder.');
+      }
+      const info = statSync(secret);
+      if (!info.isFile() || info.size > 4096) throw new Error('Invalid ADMIN_PASSWORD_FILE.');
+      password = readFileSync(secret, 'utf8').replace(/\r?\n$/, '');
+    }
+    if (typeof password !== 'string' || password.length < 12 || password.length > 1024 || /[\r\n\0]/.test(password)) {
+      throw new Error('New installations require ADMIN_PASSWORD_FILE containing a 12–1024 character password.');
+    }
+    const record = passwordRecord(password, true);
     writeAuthRecordRecord(record);
     return record;
   }
 
-  ensureAuthRecord();
+  try { ensureAuthRecord(); } catch (error) { sqlite.close(); throw error; }
 
   return {
     file,
@@ -187,9 +208,13 @@ export function openDatabase(folder) {
         for (const entry of entries) upsertFileStatement.run(targetFolder, entry.name, entry.size, entry.image ? 1 : 0, timestamp, timestamp);
       });
     },
-    createSession(token, expiresAt) {
-      pruneSessionsStatement.run(Date.now());
-      insertSessionStatement.run(sessionHash(token), expiresAt, now());
+    createSession(token, expiresAt, expectedHash) {
+      return transaction(() => {
+        if (expectedHash !== undefined && getAuthStatement.get()?.hash !== expectedHash) return false;
+        pruneSessionsStatement.run(Date.now());
+        insertSessionStatement.run(sessionHash(token), expiresAt, now());
+        return true;
+      });
     },
     getSession(token) {
       const hash = sessionHash(token);

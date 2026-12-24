@@ -10,6 +10,8 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { crc32 } from 'node:zlib';
+import { verifyPassword } from './auth.mjs';
+import { securityConfig, requestIsHttps, validMutation, securityHeaders } from './security.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const BROWSER = path.join(ROOT, 'dist', 'naphou', 'browser');
@@ -38,12 +40,30 @@ function send(res, status, body, kind = 'application/json; charset=utf-8', extra
 }
 function json(res, status, data) { send(res, status, data); }
 function error(res, status, message) { json(res, status, { error: message }); }
-function filePathFor(root, folder, name) {
+async function filePathFor(root, folder, name) {
   if (!validName(name)) return null;
   if (folder && !validFolderName(folder)) return null;
-  return path.join(root, folder, name);
+  return path.join(await folderPath(root, folder), name);
+}
+async function streamFile(res, file, contentType, downloadName) {
+  const handle = await open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error('invalid-folder');
+    res.writeHead(200, {
+      'Content-Type': contentType, 'Content-Length': info.size,
+      ...(downloadName ? { 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(downloadName)}` }
+        : { 'Content-Security-Policy': "sandbox; default-src 'none'; frame-ancestors 'none'" }),
+    });
+    const stream = handle.createReadStream();
+    stream.on('error', () => res.destroy());
+    res.once('close', () => stream.destroy());
+    stream.pipe(res);
+  } catch (error) { await handle.close(); throw error; }
 }
 async function checkRegularNoLink(file) {
+  const relative = path.relative(rootFolder, path.dirname(file));
+  await folderPath(rootFolder, relative.split(path.sep).join('/'));
   const info = await lstat(file);
   return info.isFile() && !info.isSymbolicLink();
 }
@@ -55,7 +75,9 @@ async function readJsonBody(req, limit = MAX_JSON) {
     if (length > limit) throw new Error('body-too-large');
     chunks.push(chunk);
   }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('invalid-body');
+  return body;
 }
 async function folderPath(root, name = '', create = false) {
   if (name && !validFolderName(name)) throw new Error('invalid-folder');
@@ -235,7 +257,7 @@ async function shareTargetFor(pathname, searchParams) {
     const folder = searchParams.get('folder') ?? '';
     const key = canonicalSharePath(pathname, searchParams);
     if (!key) return null;
-    const file = filePathFor(rootFolder, folder, name);
+    const file = await filePathFor(rootFolder, folder, name);
     if (!file || (pathname === '/share/image' && !IMAGE_TYPES.has(path.extname(name).toLowerCase()))) return null;
     if (!(await checkRegularNoLink(file))) return null;
     return { kind: pathname.slice('/share/'.length), key, file, name };
@@ -299,7 +321,7 @@ async function writeZipResponse(res, entries, zipName) {
     local.writeUInt16LE(0, 28);
     res.write(local); res.write(nameBytes);
     offset += 30 + nameBytes.length;
-    const stream = createReadStream(entry.file);
+    const stream = createReadStream(entry.file, { flags: fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW });
     let crc = 0;
     let size = 0;
     try {
@@ -361,29 +383,55 @@ function option(name, fallback) { const at = args.indexOf(name); return at >= 0 
 const bind = option('--bind', '127.0.0.1');
 const port = Number(option('--port', '8000'));
 const folder = path.resolve(option('--folder', path.join(ROOT, 'saved-files')));
+const security = securityConfig();
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Port must be between 0 and 65535.');
 if (bind === '0.0.0.0' || bind === '::') throw new Error('Provide a specific IPv4 address, not 0.0.0.0.');
 await mkdir(folder, { recursive: true });
 const rootFolder = await realpath(folder);
 const db = openDatabase(rootFolder);
 const auth = new AuthService();
-await auth.initialize(db);
+await auth.initialize(db, { secureCookies: security.requireHttps });
+if (security.requireHttps && verifyPassword('naphou', db.ensureAuthRecord())) {
+  db.close();
+  throw new Error('Reset the legacy default password using the password CLI before enabling HTTPS deployment mode.');
+}
 try { await access(path.join(BROWSER, 'index.html')); } catch { console.error('Angular build is missing. Run npm run build first.'); process.exit(1); }
 const allowedHosts = new Set();
-const server = http.createServer(async (req, res) => {
-  if (!allowedHosts.has(req.headers.host)) { send(res, 403, 'Use the configured local IP address', 'text/plain; charset=utf-8'); return; }
-  const url = new URL(req.url, `http://${req.headers.host}`);
-  const pathname = decodeURIComponent(url.pathname);
+const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_000, requestTimeout: 300_000, keepAliveTimeout: 5_000 }, async (req, res) => {
+  const https = requestIsHttps(req, security);
+  securityHeaders(res, https);
+  if (!allowedHosts.has(req.headers.host)) { send(res, 403, 'Use the configured server address', 'text/plain; charset=utf-8'); req.resume(); return; }
+  if (security.requireHttps && !https) { error(res, 426, 'HTTPS is required.'); req.resume(); return; }
+  if (!validMutation(req, security)) { error(res, 403, 'Request origin is not allowed.'); req.resume(); return; }
+  let url, pathname;
+  try {
+    if (!req.url.startsWith('/') || req.url.startsWith('//')) throw new Error('invalid-url');
+    url = new URL(req.url, `http://${req.headers.host}`);
+    pathname = decodeURIComponent(url.pathname);
+  } catch { error(res, 400, 'Invalid request URL.'); req.resume(); return; }
   const name = url.searchParams.get('name') ?? '';
   const subfolder = url.searchParams.get('folder') ?? '';
   try {
+    if (req.method === 'POST' && pathname.startsWith('/api/auth/')) {
+      if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+        error(res, 415, 'Use application/json.'); req.resume(); return;
+      }
+      if (Number(req.headers['content-length']) > 16 * 1024) {
+        res.setHeader('Connection', 'close');
+        error(res, 413, 'Authentication request is too large.'); req.resume(); return;
+      }
+    }
+    if (req.method === 'GET' && pathname === '/healthz') {
+      db.getState('ui'); // Database failures produce a generic failure, never diagnostics.
+      json(res, 200, { ok: true }); return;
+    }
     if (await auth.handle(req, res, pathname, json, error)) return;
     const signedIn = auth.authenticated(req);
     const needsPasswordChange = auth.mustChange(req);
     if (pathname.startsWith('/share/')) {
       if (req.method !== 'GET') { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
       const shareKey = canonicalSharePath(pathname, url.searchParams);
-      const publicAccess = Boolean(shareKey) && db.isShared(shareKey);
+      const publicAccess = security.publicSharing && Boolean(shareKey) && db.isShared(shareKey);
       if (!publicAccess && (!signedIn || needsPasswordChange)) {
         redirectToLogin(res, pathname, url.search); return;
       }
@@ -400,17 +448,17 @@ const server = http.createServer(async (req, res) => {
         const href = escapeHtmlText(target.link.url);
         send(res, 200, sharePage(target.link.title, `<p><a href="${href}" target="_blank" rel="noopener noreferrer">${href}</a></p>`), 'text/html; charset=utf-8'); return;
       }
-      const info = await stat(target.file);
       if (target.kind === 'image') {
         const contentType = IMAGE_TYPES.get(path.extname(target.name).toLowerCase());
-        const imageData = await readFile(target.file);
-        const imageSrc = `data:${contentType};base64,${imageData.toString('base64')}`;
+        if (url.searchParams.get('raw') === '1') {
+          await streamFile(res, target.file, contentType); return;
+        }
+        // The raw request re-checks authorization/revocation; never embed file bytes in HTML.
+        const imageSrc = escapeHtmlText(`${target.key}&raw=1`);
         const imagePage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtmlText(target.name)} — Naphou</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:24px;background:#f3f5f8;color:#20242c;font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center}.viewer{width:min(100%,1000px);text-align:center}.viewer img{display:block;max-width:100%;max-height:78vh;margin:0 auto 20px;object-fit:contain;border-radius:12px;background:white;box-shadow:0 12px 40px #17203318}.viewer p{margin:0;color:#626d7e;overflow-wrap:anywhere}.viewer a{color:#2858c7;text-underline-offset:3px}</style></head><body><main class="viewer"><img src="${imageSrc}" alt="${escapeHtmlText(target.name)}"><p>${escapeHtmlText(target.name)} · <a href="/">Open Naphou</a></p></main></body></html>`;
-        send(res, 200, imagePage, 'text/html; charset=utf-8', { 'Content-Security-Policy': "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" }); return;
-      } else {
-        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': info.size, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(target.name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        send(res, 200, imagePage, 'text/html; charset=utf-8', { 'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'" }); return;
       }
-      createReadStream(target.file).pipe(res); return;
+      await streamFile(res, target.file, 'application/octet-stream', target.name); return;
     }
     if (pathname.startsWith('/api/') && (!signedIn || (needsPasswordChange && pathname !== '/api/auth/change-password'))) {
       if (req.method === 'GET' && (pathname === '/api/image' || pathname === '/api/download')) {
@@ -434,7 +482,7 @@ const server = http.createServer(async (req, res) => {
       if (!parsed) { error(res, 400, 'Enter a valid share link.'); return; }
       const target = await shareTargetFor(parsed.pathname, parsed.searchParams);
       if (!target) { error(res, 404, 'That item is not available.'); return; }
-      json(res, 200, { key: parsed.key, enabled: db.isShared(parsed.key) }); return;
+      json(res, 200, { key: parsed.key, enabled: security.publicSharing && db.isShared(parsed.key) }); return;
     }
     if (req.method === 'GET' && pathname === '/api/state') {
       json(res, 200, db.getState('ui') ?? {}); return;
@@ -530,15 +578,9 @@ const server = http.createServer(async (req, res) => {
       json(res, 200, { folder: path.basename(rootFolder) || '/', files, images: files.filter(file => file.image), folders }); return;
     }
     if (req.method === 'GET' && (pathname === '/api/download' || pathname === '/api/image')) {
-      const file = filePathFor(rootFolder, subfolder, name);
+      const file = await filePathFor(rootFolder, subfolder, name);
       if (!file || (pathname === '/api/image' && !IMAGE_TYPES.has(path.extname(name).toLowerCase())) || !(await checkRegularNoLink(file))) { send(res, 404, 'Not found', 'text/plain'); return; }
-      const info = await stat(file);
-      if (pathname === '/api/image') {
-        res.writeHead(200, { 'Content-Type': IMAGE_TYPES.get(path.extname(name).toLowerCase()), 'Content-Length': info.size, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin', 'Content-Security-Policy': "sandbox; default-src 'none'" });
-      } else {
-        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': info.size, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, 'X-Content-Type-Options': 'nosniff' });
-      }
-      createReadStream(file).pipe(res); return;
+      await streamFile(res, file, pathname === '/api/image' ? IMAGE_TYPES.get(path.extname(name).toLowerCase()) : 'application/octet-stream', pathname === '/api/download' ? name : undefined); return;
     }
     if (req.method !== 'POST' || !['/api/files', '/api/group', '/api/delete', '/api/rename', '/api/links', '/api/notes', '/api/download-zip', '/api/share'].includes(pathname)) { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
     if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'Open Dropfiles on this server to upload.'); return; }
@@ -570,7 +612,7 @@ const server = http.createServer(async (req, res) => {
       if (!validName(name) || (subfolder && !validFolderName(subfolder))) { error(res, 400, 'That file or folder name is not supported.'); req.resume(); return; }
       const declared = Number(req.headers['content-length']);
       if (!Number.isFinite(declared) || declared < 0) { error(res, 411, 'A file size is required.'); req.resume(); return; }
-      if (declared > MAX_BYTES) { error(res, 413, 'Files must be 256 MB or smaller.'); req.resume(); return; }
+      if (declared > MAX_BYTES) { res.setHeader('Connection', 'close'); error(res, 413, 'Files must be 256 MB or smaller.'); req.resume(); return; }
       const dir = await folderPath(rootFolder, subfolder);
       const temp = path.join(rootFolder, `.dropfiles-${randomUUID()}`);
       let bytes = 0;
@@ -596,6 +638,7 @@ const server = http.createServer(async (req, res) => {
       if (!parsed || typeof data?.enabled !== 'boolean') { error(res, 400, 'Enter a valid share setting.'); return; }
       const target = await shareTargetFor(parsed.pathname, parsed.searchParams);
       if (!target) { error(res, 404, 'That item is not available.'); return; }
+      if (data.enabled && !security.publicSharing) { error(res, 403, 'Public sharing is disabled by the server administrator.'); return; }
       if (data.enabled) db.enableShare(parsed.key); else db.disableShare(parsed.key);
       json(res, 200, { key: parsed.key, enabled: data.enabled }); return;
     }
@@ -726,8 +769,11 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+server.maxRequestsPerSocket = 1000;
+server.setTimeout(30_000, socket => socket.destroy());
 server.listen(port, bind, () => {
   const actualPort = server.address().port;
+  if (security.publicOrigin) allowedHosts.add(new URL(security.publicOrigin).host);
   const hosts = [bind, ...(bind === '127.0.0.1' ? ['localhost'] : [])];
   for (const host of hosts) {
     allowedHosts.add(`${host}:${actualPort}`);

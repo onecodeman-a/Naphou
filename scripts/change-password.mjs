@@ -38,7 +38,7 @@ const password = await readSecret('New password (minimum 12 characters): ');
 const confirmation = await readSecret('Confirm new password: ');
 if (password.length < 12 || password.length > 1024) throw new Error('Password must be 12–1024 characters long.');
 if (password !== confirmation) throw new Error('Passwords do not match.');
-const db = openDatabase(folder);
+const db = openDatabase(folder, { initialPassword: password });
 db.writeAuthRecord(passwordRecord(password, false));
 const databaseFile = db.file;
 db.close();
