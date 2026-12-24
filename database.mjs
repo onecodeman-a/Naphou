@@ -44,7 +44,8 @@ export function openDatabase(folder, { initialPassword, passwordFile = process.e
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       text TEXT NOT NULL,
       created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      deleted_at TEXT
     );
     CREATE TABLE IF NOT EXISTS files (
       folder TEXT NOT NULL,
@@ -87,14 +88,17 @@ export function openDatabase(folder, { initialPassword, passwordFile = process.e
       must_change = excluded.must_change, updated_at = excluded.updated_at
   `);
   const getAuthStatement = sqlite.prepare('SELECT salt, hash, must_change FROM auth WHERE id = 1');
-  const listLinksStatement = sqlite.prepare('SELECT url, title FROM links ORDER BY created_at, url');
+  for (const [table, columns] of [['links', sqlite.prepare('PRAGMA table_info(links)').all()], ['notes', sqlite.prepare('PRAGMA table_info(notes)').all()]]) {
+    if (!columns.some(column => column.name === 'deleted_at')) sqlite.exec(`ALTER TABLE ${table} ADD COLUMN deleted_at TEXT`);
+  }
+  const listLinksStatement = sqlite.prepare('SELECT url, title FROM links WHERE deleted_at IS NULL ORDER BY created_at, url');
   const insertLinkStatement = sqlite.prepare('INSERT INTO links (url, title, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(url) DO NOTHING');
-  const updateLinkStatement = sqlite.prepare('UPDATE links SET url = ?, title = ?, updated_at = ? WHERE url = ?');
-  const deleteLinkStatement = sqlite.prepare('DELETE FROM links WHERE url = ?');
-  const listNotesStatement = sqlite.prepare('SELECT id, text FROM notes ORDER BY created_at, id');
+  const updateLinkStatement = sqlite.prepare('UPDATE links SET url = ?, title = ?, updated_at = ? WHERE url = ? AND deleted_at IS NULL');
+  const deleteLinkStatement = sqlite.prepare('UPDATE links SET deleted_at = ?, updated_at = ? WHERE url = ? AND deleted_at IS NULL');
+  const listNotesStatement = sqlite.prepare('SELECT id, text FROM notes WHERE deleted_at IS NULL ORDER BY created_at, id');
   const insertNoteStatement = sqlite.prepare('INSERT INTO notes (text, created_at, updated_at) VALUES (?, ?, ?)');
-  const updateNoteStatement = sqlite.prepare('UPDATE notes SET text = ?, updated_at = ? WHERE id = ?');
-  const deleteNoteStatement = sqlite.prepare('DELETE FROM notes WHERE id = ?');
+  const updateNoteStatement = sqlite.prepare('UPDATE notes SET text = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL');
+  const deleteNoteStatement = sqlite.prepare('UPDATE notes SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL');
   const upsertFileStatement = sqlite.prepare(`
     INSERT INTO files (folder, name, size, image, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(folder, name) DO UPDATE SET size = excluded.size, image = excluded.image, updated_at = excluded.updated_at
@@ -169,12 +173,38 @@ export function openDatabase(folder, { initialPassword, passwordFile = process.e
     },
     deleteLinks(urls) {
       return transaction(() => {
-        const deleted = [];
-        for (const url of urls) if (deleteLinkStatement.run(url).changes > 0) deleted.push(url);
+        const deleted = [], timestamp = now();
+        for (const url of urls) if (deleteLinkStatement.run(timestamp, timestamp, url).changes > 0) deleted.push(url);
         return deleted;
       });
     },
     listNotes() { return listNotesStatement.all().map(row => ({ id: Number(row.id), text: row.text })); },
+    listTrash() {
+      return [...sqlite.prepare("SELECT 'link' AS kind,url AS key,title AS label,deleted_at AS deletedAt FROM links WHERE deleted_at IS NOT NULL").all(),
+        ...sqlite.prepare("SELECT 'note' AS kind,'note:'||id AS key,substr(text,1,120) AS label,deleted_at AS deletedAt FROM notes WHERE deleted_at IS NOT NULL").all()];
+    },
+    restoreTrash(keys) {
+      return transaction(() => {
+        const restored = [], timestamp = now();
+        for (const key of keys) {
+          const note = key.startsWith('note:');
+          const result = note ? sqlite.prepare('UPDATE notes SET deleted_at=NULL,updated_at=? WHERE id=? AND deleted_at IS NOT NULL').run(timestamp, Number(key.slice(5))) : sqlite.prepare('UPDATE links SET deleted_at=NULL,updated_at=? WHERE url=? AND deleted_at IS NOT NULL').run(timestamp, key);
+          if (result.changes) restored.push(key);
+        }
+        return restored;
+      });
+    },
+    purgeTrash(keys) {
+      return transaction(() => {
+        const purged = [];
+        for (const key of keys) {
+          const note = key.startsWith('note:');
+          const result = note ? sqlite.prepare('DELETE FROM notes WHERE id=? AND deleted_at IS NOT NULL').run(Number(key.slice(5))) : sqlite.prepare('DELETE FROM links WHERE url=? AND deleted_at IS NOT NULL').run(key);
+          if (result.changes) purged.push(key);
+        }
+        return purged;
+      });
+    },
     addNote(text) {
       const timestamp = now();
       const result = insertNoteStatement.run(text, timestamp, timestamp);
@@ -185,8 +215,8 @@ export function openDatabase(folder, { initialPassword, passwordFile = process.e
     },
     deleteNotes(ids) {
       return transaction(() => {
-        const deleted = [];
-        for (const id of ids) if (deleteNoteStatement.run(id).changes > 0) deleted.push(id);
+        const deleted = [], timestamp = now();
+        for (const id of ids) if (deleteNoteStatement.run(timestamp, timestamp, id).changes > 0) deleted.push(id);
         return deleted;
       });
     },

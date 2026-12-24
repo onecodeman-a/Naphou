@@ -503,6 +503,7 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       send(res, 200, data, contentType);
       return;
     }
+    if (req.method === 'GET' && pathname === '/api/trash') { json(res, 200, db.listTrash()); return; }
     if (req.method === 'GET' && (pathname === '/api/links' || pathname === '/api/notes')) {
       json(res, 200, allNotes(db)); return;
     }
@@ -755,6 +756,13 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
         if (!db.updateLink(original, nextUrl, title.trim())) { error(res, 404, 'Link not found.'); return; }
         if (original !== nextUrl) db.disableShare(sharePathForLink(original));
         json(res, 200, { url: nextUrl, title: title.trim() }); return;
+      }
+      if (action === 'restore' || action === 'purge') {
+        const keys = Array.isArray(data.keys) ? data.keys.filter(key => typeof key === 'string') : [];
+        if (!keys.length || keys.some(key => key.startsWith('note:') ? !/^note:[1-9][0-9]*$/.test(key) : !validUrl(key))) { error(res, 400, 'Choose valid items from trash.'); return; }
+        const changed = action === 'restore' ? db.restoreTrash(keys) : db.purgeTrash(keys);
+        if (action === 'purge') for (const key of changed) db.disableShare(key.startsWith('note:') ? sharePathForNote(Number(key.slice(5))) : sharePathForLink(key));
+        json(res, 200, { changed }); return;
       }
       if (action === 'delete') {
         const inputUrls = Array.isArray(data.urls) ? [...data.urls] : [];

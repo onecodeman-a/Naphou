@@ -45,6 +45,7 @@
     <nav class="tabs" aria-label="Content tabs">
       <button type="button" [class.active]="activeTab() === 'files'" (click)="setTab('files')">Files</button>
       <button type="button" [class.active]="activeTab() === 'links'" (click)="setTab('links')">Notes</button>
+      <button type="button" [class.active]="activeTab() === 'trash'" (click)="setTab('trash')">Trash ({{ trash().length }})</button>
     </nav>
     @if (activeTab() === 'files') {
       <section class="storage-picker" aria-label="Storage destination">
@@ -123,6 +124,12 @@
     </section>
     <button type="button" class="mobile-upload-fab" aria-label="Upload files" [disabled]="busy()" (click)="fileInput.click()"><svg><use href="#upload"/></svg></button>
     }
+    <section class="destination" aria-labelledby="trash-title" [hidden]="activeTab() !== 'trash'">
+      <span class="tile"><svg><use href="#trash"/></svg></span><div class="destination-copy"><h2 id="trash-title">Trash</h2>
+        @if (trash().length) { <ul class="saved-links">@for (item of trash(); track item.key) { <li><span>{{ item.label }}</span><small>Deleted {{ item.deletedAt }}</small><button class="button link-action" type="button" (click)="restoreTrash(item.key)">Restore</button><button class="button danger link-action" type="button" (click)="purgeTrash(item.key)">Delete permanently</button></li> }</ul> }
+        @else { <p>Trash is empty.</p> }
+      </div>
+    </section>
     <section class="destination" aria-labelledby="notes-title" [hidden]="activeTab() !== 'links'">
       <span class="tile"><svg><use href="#file"/></svg></span>
       <div class="destination-copy">

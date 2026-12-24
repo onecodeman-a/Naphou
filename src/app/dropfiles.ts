@@ -59,6 +59,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   private destroyed = false;
   readonly entries = signal<Entry[]>([]);
   readonly links = signal<SavedItem[]>([]);
+  readonly trash = signal<import('./dropfiles-api').TrashItem[]>([]);
   readonly notes = this.links;
   readonly folderTree = signal<FolderNode[]>([]);
   readonly folderSizes = signal<{ total: number; folders: Record<string, number> }>({ total: 0, folders: {} });
@@ -71,7 +72,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly providerBusy = signal(false);
   readonly operationsNeedingReview = signal(0);
   readonly showFullStoragePaths = signal(false);
-  readonly activeTab = signal<'files' | 'links' | 'settings'>('files');
+  readonly activeTab = signal<'files' | 'links' | 'trash' | 'settings'>('files');
   readonly viewMode = signal<'list' | 'tiles'>('list');
   readonly filePage = signal(1);
   readonly sortMode = signal<'name' | 'created' | 'modified'>('name');
@@ -250,7 +251,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     if (!target?.closest('.folder-picker')) this.folderMenuOpen.set(false);
   }
 
-  setTab(tab: 'files' | 'links' | 'settings') {
+  setTab(tab: 'files' | 'links' | 'trash' | 'settings') {
     this.activeTab.set(tab);
     this.menuOpen.set(false);
     if (tab === 'settings') {
@@ -258,6 +259,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       if (this.settingsPoll) clearInterval(this.settingsPoll);
       this.settingsPoll = setInterval(() => void this.refreshSettingsStructure(), 3000);
     } else {
+      if (tab === 'trash') void this.loadLinks();
       if (this.settingsPoll) clearInterval(this.settingsPoll);
       this.settingsPoll = undefined;
       this.saveUiState();
@@ -549,6 +551,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     try {
       const links = await this.api.links();
       this.links.set(links);
+      try { this.trash.set(await this.api.trash()); } catch { /* Existing clients may not expose trash yet. */ }
       void this.refreshShared(links.map(item => this.itemShareUrl(item)));
     } catch { /* The file list remains usable if note storage is unavailable. */ }
   }
@@ -602,13 +605,32 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   }
 
   async deleteLinks(keys: string[]) {
-    if (!keys.length || !confirm(`Permanently delete ${keys.length} selected ${keys.length === 1 ? 'note' : 'notes'}? This cannot be undone.`)) return;
+    if (!keys.length || !confirm(`Move ${keys.length} selected ${keys.length === 1 ? 'item' : 'items'} to Trash?`)) return;
     try {
       const deleted = new Set(await this.api.deleteLinks(keys));
       this.links.update(items => items.filter(item => !deleted.has(this.itemKey(item))));
       this.selectedLinks.set(new Set());
-      this.notice.set({ text: `Deleted ${deleted.size} ${deleted.size === 1 ? 'note' : 'notes'}.`, error: false });
+      this.trash.set(await this.api.trash());
+      this.notice.set({ text: `Moved ${deleted.size} ${deleted.size === 1 ? 'item' : 'items'} to Trash.`, error: false });
     } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not delete notes.', error: true }); }
+  }
+
+  async restoreTrash(key: string) {
+    try {
+      const { changed } = await this.api.restoreTrash([key]);
+      this.trash.update(items => items.filter(item => !changed.includes(item.key)));
+      await this.loadLinks();
+      this.notice.set({ text: 'Item restored.', error: false });
+    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not restore item.', error: true }); }
+  }
+
+  async purgeTrash(key: string) {
+    if (!confirm('Permanently delete this item? This cannot be undone.')) return;
+    try {
+      const { changed } = await this.api.purgeTrash([key]);
+      this.trash.update(items => items.filter(item => !changed.includes(item.key)));
+      this.notice.set({ text: 'Item permanently deleted.', error: false });
+    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not permanently delete item.', error: true }); }
   }
 
   async saveLink() {

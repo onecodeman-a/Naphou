@@ -175,7 +175,8 @@ test('Node backend supports the app API and serves the frontend', async t => {
     inspection.prepare('SELECT folder, name FROM files ORDER BY folder, name').all().map(row => ({ ...row })),
     [{ folder: '', name: 'pixel.png' }, { folder: 'subfolder', name: 'note.txt' }],
   );
-  assert.equal(inspection.prepare('SELECT COUNT(*) AS count FROM links').get().count, 0);
+  assert.equal(inspection.prepare('SELECT COUNT(*) AS count FROM links WHERE deleted_at IS NULL').get().count, 0);
+  assert.equal(inspection.prepare('SELECT COUNT(*) AS count FROM links WHERE deleted_at IS NOT NULL').get().count, 1);
   assert.equal(inspection.prepare('SELECT COUNT(*) AS count FROM sessions').get().count, 1);
   inspection.close();
   await t.test('preserves rename conflicts, nested folders, and deletion confirmation', async () => {

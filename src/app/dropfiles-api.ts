@@ -6,6 +6,7 @@ export interface SavedFile { id?: string; provider?: string; name: string; size:
 export interface SavedLink { url: string; title: string }
 export interface SavedNote { id: number; text: string }
 export type SavedItem = SavedLink | SavedNote;
+export interface TrashItem { kind: 'note' | 'link'; key: string; label: string; deletedAt: string }
 export const isLinkNote = (item: SavedItem): item is SavedLink => 'url' in item;
 export const isLinkText = (value: string) => {
   if (!value || /[\x00-\x1f]/u.test(value) || /\s/u.test(value.trim())) return false;
@@ -95,6 +96,10 @@ export class DropfilesApi {
   folderSizes(): Promise<FolderSizes> {
     return firstValueFrom(this.http.get<FolderSizes>(providerRoute('/api/folder-sizes', this.provider)));
   }
+
+  trash(): Promise<TrashItem[]> { return firstValueFrom(this.http.get<TrashItem[]>('/api/trash')); }
+  restoreTrash(keys: string[]): Promise<{ changed: string[] }> { return this.post('/api/links', { action: 'restore', keys }, 'Could not restore items.'); }
+  purgeTrash(keys: string[]): Promise<{ changed: string[] }> { return this.post('/api/links', { action: 'purge', keys }, 'Could not permanently delete items.'); }
 
   links(): Promise<SavedItem[]> {
     return firstValueFrom(this.http.get<SavedItem[]>('/api/links'));
