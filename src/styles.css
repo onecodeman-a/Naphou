@@ -260,19 +260,23 @@ footer { padding: 18px 0 22px; display: flex; justify-content: center; align-ite
 .icon-button svg, .saved svg { width: 16px; height: 16px; }
 .saved { color: #27694b; font-size: 12px; white-space: nowrap; }
 .saved-icon { display: grid; place-items: center; width: 32px; height: 32px; }
-#preview { width: fit-content; max-width: min(90vw, 900px); max-height: 90vh; padding: 0; border: 1px solid var(--line); border-radius: 14px; }
+#preview { position: fixed; inset: 0; margin: auto; width: fit-content; max-width: min(90vw, 900px); max-height: 90vh; max-height: 90dvh; overflow: auto; padding: 0; border: 1px solid var(--line); border-radius: 14px; }
 #preview::backdrop { background: #201833bb; }
 .preview-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 12px; }
 .preview-header h2 { font-size: 14px; overflow-wrap: anywhere; }
 #preview-image { display: block; min-width: 0; max-width: 100%; max-height: 75vh; object-fit: contain; margin: auto; }
-.preview-body { display: flex; align-items: center; gap: 8px; padding: 0 10px 10px; }
-.playback-preview { flex-direction: column; align-items: flex-start; }
-.image-preview-content { display: grid; justify-items: start; min-width: 0; gap: 8px; }
+.preview-body { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 10px 10px; }
+.playback-preview { flex-direction: column; align-items: center; }
+.image-preview-content { display: grid; justify-items: center; min-width: 0; gap: 8px; }
 .video-preview video { display: block; width: min(80vw, 780px); max-width: 100%; max-height: 68vh; background: #18151f; border-radius: 8px; }
 .audio-preview audio { display: block; width: min(75vw, 440px); max-width: 100%; }
 .preview-nav { width: 42px; height: 52px; flex: none; border: 0; border-radius: 9px; background: #f2edfc; color: var(--purple); font-size: 34px; line-height: 1; cursor: pointer; }
 .preview-nav:disabled { opacity: .35; cursor: default; }
 @media (max-width: 480px) { .preview-nav { width: 34px; height: 44px; } }
+@media (max-width: 600px) {
+  #preview { max-width: calc(100vw - 20px); max-height: calc(100vh - 20px); max-height: calc(100dvh - 20px); }
+  .preview-header h2 { text-align: center; }
+}
 @media (max-width: 480px) {
   .drop-zone { display: none; }
   .mobile-upload-fab { position: fixed; z-index: 10; right: 18px; bottom: calc(18px + env(safe-area-inset-bottom)); display: grid; place-items: center; width: 56px; height: 56px; padding: 0; border: 0; border-radius: 50%; background: var(--purple); color: #fff; box-shadow: 0 4px 14px #25223944; cursor: pointer; }
