@@ -2,6 +2,9 @@ import { ChangeDetectionStrategy, Component, computed, inject, OnDestroy, OnInit
 import { DropfilesApi, FolderNode, imageUrl, mediaPreviewUrl, isLinkNote, isLinkText, SavedFile, SavedItem, SavedLink, SavedNote, StorageLocation, StorageProvider, UiState } from './dropfiles-api';
 import { AuthApi } from './auth-api';
 import { OfficePreviewComponent } from './office-preview';
+import { EbookPreviewComponent } from './ebook-preview';
+import { FileSearchComponent } from './file-search';
+import { previewType } from './file-preview';
 
 interface Entry {
   file: SavedFile;
@@ -12,8 +15,7 @@ interface Entry {
   savedName?: string;
 }
 
-const isImage = (file: File) => file.type.startsWith('image/') ||
-  (!file.type && /\.(apng|avif|bmp|gif|heic|heif|ico|jfif|jpe?g|png|svg|tiff?|webp)$/i.test(file.name));
+const isImage = (file: File) => file.type.startsWith('image/') || (!file.type && previewType(file.name)?.kind === 'image');
 const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
 const parentFolder = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 
@@ -37,7 +39,7 @@ export function markdownToHtml(markdown: string) {
 
 @Component({
   selector: 'app-dropfiles',
-  imports: [OfficePreviewComponent],
+  imports: [OfficePreviewComponent, EbookPreviewComponent, FileSearchComponent],
   templateUrl: './dropfiles.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -66,6 +68,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly notes = this.links;
   readonly folderTree = signal<FolderNode[]>([]);
   readonly folderSidebarOpen = signal(true);
+  readonly searchResultsVisible = signal(false);
   readonly expandedFolders = signal(new Set<string>());
   readonly folderBranches = computed(() => new Set(this.folderTree().map(node => parentFolder(node.path))));
   readonly visibleFolders = computed(() => {
@@ -134,7 +137,8 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   private settingsPoll: ReturnType<typeof setInterval> | undefined;
   readonly savedEntries = computed(() => this.entries().filter(entry => entry.saved));
   readonly notice = signal({ text: '', error: false });
-  readonly activePreview = signal<({ kind: 'image' } | { kind: 'video' | 'audio'; downloadUrl: string } | { kind: 'office'; format: 'docx' | 'xlsx' }) & { entry: Entry; title: string; url: string } | null>(null);
+  readonly previewType = previewType;
+  readonly activePreview = signal<({ kind: 'image'; entry?: Entry; downloadUrl?: string } | { kind: 'video' | 'audio'; downloadUrl: string } | { kind: 'office'; format: 'docx' | 'xlsx' } | { kind: 'ebook'; format: 'epub' | 'mobi' }) & { title: string; url: string } | null>(null);
   readonly mediaPreviewFailed = signal(false);
   readonly sharedKeys = signal(new Set<string>());
   readonly shareKey = signal('');
@@ -227,6 +231,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     this.menuOpen.set(false);
     await this.authApi.logout().catch(() => {});
     this.authenticated.set(false); this.mustChangePassword.set(false);
+    this.searchResultsVisible.set(false);
   }
 
   private pendingUiState: UiState | null = null;
@@ -271,6 +276,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   }
 
   setTab(tab: 'files' | 'links' | 'trash' | 'settings') {
+    if (tab !== 'files') this.searchResultsVisible.set(false);
     this.activeTab.set(tab);
     this.menuOpen.set(false);
     if (tab === 'settings') {
@@ -978,68 +984,65 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     entry.imageState = state;
   }
 
-  officePreviewKind(entry: Entry): 'docx' | 'xlsx' | null {
-    if (!entry.saved) return null;
-    const name = entry.savedName ?? entry.file.name;
-    return /\.docx$/i.test(name) ? 'docx' : /\.xlsx$/i.test(name) ? 'xlsx' : null;
-  }
-
-  openOfficePreview(entry: Entry, dialog: HTMLDialogElement) {
-    const format = this.officePreviewKind(entry);
-    if (!format) return;
-    const title = entry.savedName ?? entry.file.name;
-    const url = this.api.downloadUrl(title, this.currentFolder(), entry.file.provider ?? this.currentProvider());
-    this.activePreview.set({ kind: 'office', format, entry, title, url });
-    dialog.showModal();
-  }
-
-  mediaPreviewKind(entry: Entry): 'pdf' | 'video' | 'audio' | null {
-    if (!entry.saved) return null;
-    const name = entry.savedName ?? entry.file.name;
-    if (/\.(mp4|webm|mkv)$/i.test(name)) return 'video';
-    if (/\.pdf$/i.test(name)) return 'pdf';
-    return /\.(mp3|m4a|wav|flac|ogg|oga|opus)$/i.test(name) ? 'audio' : null;
+  onDemandImage(entry: Entry) {
+    return entry.saved && Boolean(entry.previewUrl) && (entry.file.provider ?? this.currentProvider()) !== 'local';
   }
 
   mediaPreviewUrl(entry: Entry) {
     return mediaPreviewUrl(entry.savedName ?? entry.file.name, this.currentFolder(), entry.file.provider ?? this.currentProvider());
   }
 
-  openMediaPreview(entry: Entry, dialog: HTMLDialogElement) {
-    const kind = this.mediaPreviewKind(entry);
-    if (kind !== 'video' && kind !== 'audio') return;
-    const title = entry.savedName ?? entry.file.name;
-    const downloadUrl = this.api.downloadUrl(title, this.currentFolder(), entry.file.provider ?? this.currentProvider());
+  openEntryPreview(entry: Entry, dialog: HTMLDialogElement) {
+    if (!entry.saved) return;
+    this.openSavedPreview(entry.savedName ?? entry.file.name, this.currentFolder(), entry.file.provider ?? this.currentProvider(), dialog);
+  }
+
+  openSavedPreview(title: string, folder: string, provider: string, dialog: HTMLDialogElement) {
+    const type = previewType(title);
+    if (!type || type.kind === 'pdf') return; // PDFs open in the browser's viewer.
+    const downloadUrl = this.api.downloadUrl(title, folder, provider);
     this.mediaPreviewFailed.set(false);
-    this.activePreview.set({ kind, entry, title, url: this.mediaPreviewUrl(entry), downloadUrl });
+    if (type.kind === 'image') this.activePreview.set({ kind: 'image', title, url: imageUrl(title, folder, provider), downloadUrl });
+    else if (type.kind === 'office' || type.kind === 'ebook') this.activePreview.set({ ...type, title, url: downloadUrl });
+    else this.activePreview.set({ kind: type.kind, title, url: mediaPreviewUrl(title, folder, provider), downloadUrl });
     dialog.showModal();
+  }
+
+  private showImagePreview(entry: Entry) {
+    if (!entry.previewUrl) return;
+    const title = entry.savedName ?? entry.file.name;
+    const downloadUrl = this.onDemandImage(entry)
+      ? this.api.downloadUrl(title, this.currentFolder(), entry.file.provider ?? this.currentProvider()) : undefined;
+    this.mediaPreviewFailed.set(false);
+    this.activePreview.set({ kind: 'image', entry, url: entry.previewUrl, title, downloadUrl });
   }
 
   openPreview(entry: Entry, dialog: HTMLDialogElement) {
     if (!entry.previewUrl) return;
-    this.activePreview.set({ kind: 'image', entry, url: entry.previewUrl, title: entry.savedName ?? entry.file.name });
+    this.showImagePreview(entry);
     dialog.showModal();
   }
 
   changePreview(direction: -1 | 1) {
     const current = this.activePreview();
-    if (current?.kind !== 'image') return;
+    if (current?.kind !== 'image' || !current.entry) return;
     const images = this.sortedEntries().filter(entry => Boolean(entry.previewUrl));
     const index = images.indexOf(current.entry);
     const next = images[index + direction];
-    if (next?.previewUrl) this.activePreview.set({ kind: 'image', entry: next, url: next.previewUrl, title: next.savedName ?? next.file.name });
+    if (next) this.showImagePreview(next);
   }
 
   canNavigatePreview(direction: -1 | 1) {
     const current = this.activePreview();
-    if (current?.kind !== 'image') return false;
+    if (current?.kind !== 'image' || !current.entry) return false;
     const images = this.sortedEntries().filter(entry => Boolean(entry.previewUrl));
     const index = images.indexOf(current.entry);
     return index + direction >= 0 && index + direction < images.length;
   }
 
   onPreviewKey(event: KeyboardEvent) {
-    if (this.activePreview()?.kind !== 'image') return;
+    const preview = this.activePreview();
+    if (preview?.kind !== 'image' || !preview.entry) return;
     if (event.key === 'ArrowLeft') { event.preventDefault(); this.changePreview(-1); }
     if (event.key === 'ArrowRight') { event.preventDefault(); this.changePreview(1); }
   }

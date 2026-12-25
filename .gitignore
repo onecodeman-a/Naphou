@@ -3,8 +3,10 @@
 /.angular/
 # Uploaded files, generated metadata, and shared saved notes are private runtime data.
 /saved-files/
-.dropfiles-data.sqlite
-.dropfiles-data.sqlite-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
 
 /coverage/
 
@@ -17,3 +19,7 @@
 !.env.example
 /secrets/
 *.secret
+*.credentials
+naphou.env
+smb.env
+smb-mounts.json

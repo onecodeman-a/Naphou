@@ -14,6 +14,7 @@ import { createRegistry, storageConfiguration, currentStorage, validProviderId }
 import { assertLocalMetadata } from './plugins/smb/index.mjs';
 import { StorageError, storageError } from './storage/errors.mjs';
 import { validName, validFolderName, folderPath, validTrashId } from './storage/filesystem.mjs';
+import { searchStorage } from './storage/search.mjs';
 
 const storageRoot = () => currentStorage()?.root ?? rootFolder;
 const fileDb = () => storageRegistry.metadata.forProvider(currentStorage()?.id ?? 'local');
@@ -35,6 +36,17 @@ const IMAGE_TYPES = new Map([
   ['.heif', 'image/heif'], ['.apng', 'image/apng'], ['.jfif', 'image/jpeg'],
 ]);
 const hasFileTypeBox = bytes => bytes.length >= 12 && bytes.toString('latin1', 4, 8) === 'ftyp';
+const quickTimeAtoms = new Set(['moov', 'mdat', 'wide', 'free', 'skip', 'pnot']);
+function hasQuickTimeHeader(bytes) {
+  if (hasFileTypeBox(bytes)) return true;
+  if (bytes.length < 8) return false;
+  // Older QuickTime files can start directly with an atom instead of ftyp.
+  const atom = bytes.toString('latin1', 4, 8);
+  if (!quickTimeAtoms.has(atom)) return false;
+  const size = bytes.readUInt32BE(0);
+  if (size === 1) return bytes.length >= 16 && bytes.readBigUInt64BE(8) >= 16n;
+  return size >= 8 || (size === 0 && atom === 'mdat');
+}
 const oggAudio = { contentType: 'audio/ogg', verifyHeader: bytes => {
   if (bytes.length < 28 || bytes.toString('latin1', 0, 5) !== 'OggS\0') return false;
   const packetStart = 27 + bytes[26];
@@ -79,6 +91,7 @@ function hasEbmlDocType(bytes, expected) {
 }
 const PREVIEW_TYPES = new Map([
   ['.mp4', { contentType: 'video/mp4', verifyHeader: hasFileTypeBox }],
+  ['.mov', { contentType: 'video/quicktime', verifyHeader: hasQuickTimeHeader }],
   ['.webm', { contentType: 'video/webm', verifyHeader: bytes => hasEbmlDocType(bytes, 'webm') }],
   ['.mkv', { contentType: 'video/x-matroska', verifyHeader: bytes => hasEbmlDocType(bytes, 'matroska') }],
   ['.pdf', { contentType: 'application/pdf', verifyHeader: bytes => /^%PDF-[12]\.\d/.test(bytes.toString('latin1', 0, 8)) }],
@@ -89,7 +102,7 @@ const PREVIEW_TYPES = new Map([
   ['.flac', { contentType: 'audio/flac', verifyHeader: bytes => bytes.toString('latin1', 0, 4) === 'fLaC' }],
   ['.ogg', oggAudio], ['.oga', oggAudio], ['.opus', oggAudio],
 ]);
-const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/index.html', ['index.html', 'text/html; charset=utf-8']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
+const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/index.html', ['index.html', 'text/html; charset=utf-8']], ['/icon.svg', ['icon.svg', 'image/svg+xml']], ['/pdf.worker.min.mjs', ['pdf.worker.min.mjs', 'text/javascript; charset=utf-8']]]);
 
 function send(res, status, body, kind = 'application/json; charset=utf-8', extra = {}) {
   const bytes = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
@@ -106,12 +119,13 @@ async function filePathFor(root, folder, name) {
 async function streamFile(res, file, contentType, downloadName) {
   const relative = path.relative(storageRoot(), path.dirname(file)).split(path.sep).join('/');
   const { stream, size } = await currentStorage().downloadStream(relative, path.basename(file));
+  stream.on('error', () => res.destroy());
+  if (res.destroyed) { stream.destroy(); return; }
   res.writeHead(200, {
     'Content-Type': contentType, 'Content-Length': size,
     ...(downloadName ? { 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(downloadName)}` }
       : { 'Content-Security-Policy': "sandbox; default-src 'none'; frame-ancestors 'none'" }),
   });
-  stream.on('error', () => res.destroy());
   res.once('close', () => stream.destroy());
   stream.pipe(res);
 }
@@ -138,6 +152,8 @@ async function streamPreview(req, res, folder, name) {
   const { stream, size, range } = await currentStorage().downloadStream(folder, name, {
     head, verifyHeader: type.verifyHeader, selectRange: size => previewRange(rangeHeader, size),
   });
+  stream?.on('error', () => res.destroy());
+  if (res.destroyed) { stream?.destroy(); return; }
   if (range === null) {
     send(res, 416, { error: 'Requested range is not available.' }, 'application/json; charset=utf-8', {
       'Accept-Ranges': 'bytes', 'Content-Range': `bytes */${size}`,
@@ -154,7 +170,6 @@ async function streamPreview(req, res, folder, name) {
     ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${size}` } : {}),
   });
   if (!stream) { res.end(); return; }
-  stream.on('error', () => res.destroy());
   res.once('close', () => stream.destroy());
   stream.pipe(res);
 }
@@ -540,12 +555,13 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       try { input = await readJsonBody(req, 16 * 1024); } catch { error(res, 400, 'Invalid storage settings.'); return; }
       json(res, 200, await storageRegistry.update(input)); return;
     }
-    const fileRoutes = new Set(['/api/files', '/api/images', '/api/image', '/api/preview', '/api/download', '/api/download-zip', '/api/folders', '/api/folder-sizes', '/api/folder-delete', '/api/group', '/api/delete', '/api/trash/files/move', '/api/rename', '/share/file', '/share/image']);
+    const fileRoutes = new Set(['/api/files', '/api/search', '/api/images', '/api/image', '/api/preview', '/api/download', '/api/download-zip', '/api/folders', '/api/folder-sizes', '/api/folder-delete', '/api/group', '/api/delete', '/api/trash/files/move', '/api/rename', '/share/file', '/share/image']);
     const dispatch = async action => {
       if (!fileRoutes.has(pathname)) return action();
       const provider = url.searchParams.get('provider') ?? (pathname === '/api/files' && req.method === 'POST' ? storageRegistry.defaultProvider() : 'local');
       const mutating = req.method === 'POST' && pathname !== '/api/download-zip';
       const controller = new AbortController();
+      if (res.destroyed || req.aborted) controller.abort();
       req.once('aborted', () => controller.abort());
       res.once('close', () => { if (!res.writableFinished) controller.abort(); });
       return storageRegistry.withProvider(provider, async () => {
@@ -744,6 +760,12 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       for (const folder of folders) sizes.push([folder.path, await folderSize(path.join(storageRoot(), folder.path))]);
       json(res, 200, { total: await folderSize(storageRoot()), folders: Object.fromEntries(sizes) }); return;
     }
+    if (req.method === 'GET' && pathname === '/api/search') {
+      const query = url.searchParams.get('q')?.trim() ?? '';
+      if (query.length < 2 || query.length > 160) { error(res, 400, 'Enter a search query between 2 and 160 characters.'); return; }
+      json(res, 200, await searchStorage(currentStorage(), query, url.searchParams.get('content') === '1'));
+      return;
+    }
     if (req.method === 'GET' && pathname === '/api/images') {
       const store = currentStorage();
       const files = (await store.list(subfolder)).map(entry => ({ ...entry, image: IMAGE_TYPES.has(path.extname(entry.name).toLowerCase()) }));
@@ -766,9 +788,10 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       return;
     }
     if (req.method === 'GET' && (pathname === '/api/download' || pathname === '/api/image')) {
-      const file = await filePathFor(storageRoot(), subfolder, name);
-      if (!file || (pathname === '/api/image' && !IMAGE_TYPES.has(path.extname(name).toLowerCase())) || !(await checkRegularNoLink(file))) { send(res, 404, 'Not found', 'text/plain'); return; }
-      await streamFile(res, file, pathname === '/api/image' ? IMAGE_TYPES.get(path.extname(name).toLowerCase()) : 'application/octet-stream', pathname === '/api/download' ? name : undefined); return;
+      const contentType = pathname === '/api/image' ? IMAGE_TYPES.get(path.extname(name).toLowerCase()) : 'application/octet-stream';
+      if (!contentType || !validName(name) || (subfolder && !validFolderName(subfolder))) { send(res, 404, 'Not found', 'text/plain'); return; }
+      // downloadStream checks exact-case paths, regular files and pending SMB publications.
+      await streamFile(res, path.join(storageRoot(), subfolder, name), contentType, pathname === '/api/download' ? name : undefined); return;
     }
     if (req.method !== 'POST' || !['/api/files', '/api/group', '/api/delete', '/api/trash/files/move', '/api/rename', '/api/links', '/api/notes', '/api/download-zip', '/api/share'].includes(pathname)) { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
     if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'Open Dropfiles on this server to upload.'); return; }
@@ -956,7 +979,9 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
     }
     });
   } catch (err) {
+    if (res.destroyed) return;
     if (!res.headersSent) {
+      if (err instanceof StorageError && err.code === 'storage-busy') res.setHeader('Retry-After', '1');
       const status = err.message === 'invalid-folder' || err.code === 'ENOENT' || err.code === 'ELOOP' ? 404 : 500;
       if (err instanceof StorageError) error(res, err.status, err.message);
       else error(res, status, status === 404 ? 'Could not open that folder.' : 'Server error.');

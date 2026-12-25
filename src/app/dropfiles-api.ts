@@ -1,8 +1,10 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, fromEvent, takeUntil } from 'rxjs';
 
 export interface SavedFile { id?: string; provider?: string; name: string; size: number; image?: boolean; createdAt?: number; modifiedAt?: number }
+export interface FileSearchItem { name: string; folder: string; size: number; type: string; createdAt: number; modifiedAt: number }
+export interface FileSearchResult { matches: FileSearchItem[]; candidates: FileSearchItem[]; partial: boolean; contentOmitted: number }
 export interface SavedLink { url: string; title: string }
 export interface SavedNote { id: number; text: string }
 export type SavedItem = SavedLink | SavedNote;
@@ -58,6 +60,13 @@ export class DropfilesApi {
     try {
       return await firstValueFrom(this.http.post<T>(url, body, { headers: uploadHeader }));
     } catch (error) { throw serverError(error, fallback); }
+  }
+
+  searchFiles(query: string, content: boolean, provider: string, signal: AbortSignal): Promise<FileSearchResult> {
+    signal.throwIfAborted();
+    const params = new URLSearchParams({ q: query, ...(content ? { content: '1' } : {}) });
+    return firstValueFrom(this.http.get<FileSearchResult>(providerRoute(`/api/search?${params}`, provider)).pipe(takeUntil(fromEvent(signal, 'abort'))))
+      .catch(error => { throw serverError(error, 'Could not search this storage destination.'); });
   }
 
   images(folder = ''): Promise<SharedFolder> {

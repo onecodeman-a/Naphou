@@ -11,12 +11,14 @@ const notes = new File(['notes'], 'notes.txt', { type: 'text/plain' });
 let fixture: ComponentFixture<DropfilesComponent>;
 let app: DropfilesComponent;
 const trashApi = { trash: vi.fn<DropfilesApi['trash']>(), fileTrashAction: vi.fn<DropfilesApi['fileTrashAction']>() };
+const searchApi = { searchFiles: vi.fn<DropfilesApi['searchFiles']>() };
 let api: { images: ReturnType<typeof vi.fn<DropfilesApi['images']>>; folderTree: ReturnType<typeof vi.fn<DropfilesApi['folderTree']>>; folderSizes: ReturnType<typeof vi.fn<DropfilesApi['folderSizes']>>; settings: ReturnType<typeof vi.fn<DropfilesApi['settings']>>; state: ReturnType<typeof vi.fn<DropfilesApi['state']>>; shareState: ReturnType<typeof vi.fn<DropfilesApi['shareState']>>; setShare: ReturnType<typeof vi.fn<DropfilesApi['setShare']>>; saveState: ReturnType<typeof vi.fn<DropfilesApi['saveState']>>; links: ReturnType<typeof vi.fn<DropfilesApi['links']>>; saveLink: ReturnType<typeof vi.fn<DropfilesApi['saveLink']>>; updateLink: ReturnType<typeof vi.fn<DropfilesApi['updateLink']>>; deleteLinks: ReturnType<typeof vi.fn<DropfilesApi['deleteLinks']>>; upload: ReturnType<typeof vi.fn<DropfilesApi['upload']>>; group: ReturnType<typeof vi.fn<DropfilesApi['group']>>; deleteFiles: ReturnType<typeof vi.fn<DropfilesApi['deleteFiles']>>; downloadUrl: DropfilesApi['downloadUrl']; downloadZip: ReturnType<typeof vi.fn<DropfilesApi['downloadZip']>> };
 const element = <T extends HTMLElement>(selector: string) => fixture.nativeElement.querySelector(selector) as T;
 
 beforeEach(() => {
   trashApi.trash.mockReset().mockResolvedValue([]);
   trashApi.fileTrashAction.mockReset().mockImplementation(async key => ({ changed: [key] }));
+  searchApi.searchFiles.mockReset().mockResolvedValue({ matches: [], candidates: [], partial: false, contentOmitted: 0 });
   api = {
     images: vi.fn<DropfilesApi['images']>().mockResolvedValue({ folder: 'saved-files', images: [] }),
     folderTree: vi.fn<DropfilesApi['folderTree']>().mockResolvedValue([]),
@@ -41,7 +43,7 @@ beforeEach(() => {
     revokeObjectURL: vi.fn(),
   }));
   TestBed.configureTestingModule({ imports: [DropfilesComponent], providers: [
-    { provide: DropfilesApi, useValue: Object.assign(api, trashApi) },
+    { provide: DropfilesApi, useValue: Object.assign(api, trashApi, searchApi) },
     { provide: AuthApi, useValue: { status: vi.fn().mockResolvedValue({ authenticated: true, mustChangePassword: false }), login: vi.fn(), changePassword: vi.fn(), logout: vi.fn() } },
   ] });
   fixture = TestBed.createComponent(DropfilesComponent);
@@ -317,15 +319,26 @@ describe('Dropfiles', () => {
     click.mockRestore();
   });
 
-  it('shows files in pages of twenty', async () => {
+  it('shows files in pages of twenty with first, last, and adjacent navigation', async () => {
     await openPage();
-    app.addFiles(Array.from({ length: 25 }, (_, i) => new File([String(i)], `file-${i}.txt`)));
+    app.addFiles(Array.from({ length: 45 }, (_, i) => new File([String(i)], `file-${i}.txt`)));
     fixture.detectChanges();
-    expect(element('.pagination').textContent).toContain('Page 2 of 2');
-    expect(fixture.nativeElement.querySelectorAll('#file-list > li')).toHaveLength(5);
-    element<HTMLButtonElement>('.pagination button:first-child').click();
-    fixture.detectChanges();
-    expect(fixture.nativeElement.querySelectorAll('#file-list > li')).toHaveLength(20);
+    const button = (name: string) => element<HTMLButtonElement>(`.pagination [aria-label="${name} page"]`);
+    const go = (name: string, page: number, count: number) => {
+      button(name).click();
+      fixture.detectChanges();
+      expect(element('.pagination').textContent).toContain(`Page ${page} of 3`);
+      expect(fixture.nativeElement.querySelectorAll('#file-list > li')).toHaveLength(count);
+    };
+    expect(element('.pagination').textContent).toContain('Page 3 of 3');
+    expect(button('Last').disabled).toBe(true);
+    go('First', 1, 20);
+    expect(button('First').disabled).toBe(true);
+    expect(button('Previous').disabled).toBe(true);
+    go('Last', 3, 5);
+    expect(button('Next').disabled).toBe(true);
+    go('Previous', 2, 20);
+    go('Next', 3, 5);
   });
 
   it('queues files through drag and drop and through the file picker', async () => {
@@ -337,7 +350,7 @@ describe('Dropfiles', () => {
     expect(element('#save').textContent?.trim()).toBe('Save 2 files');
   });
 
-  it.each(['mp4', 'webm', 'mkv'])('opens a saved %s on demand and links to the native private PDF preview', async ext => {
+  it.each(['mp4', 'mov', 'webm', 'mkv'])('opens a saved %s on demand and links to the native private PDF preview', async ext => {
     const movie = `movie.${ext}`;
     api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [
       { name: movie, size: 42, image: false, provider: 'nas' },
@@ -384,16 +397,16 @@ describe('Dropfiles', () => {
     expect(element('.audio-preview a').textContent).toContain('Download audio');
   });
 
-  it('opens read-only previews only for saved DOCX and XLSX Office files', async () => {
+  it('opens read-only Office previews for saved DOCX and XLSX files', async () => {
     const fetchFile = vi.fn().mockResolvedValue({ ok: false, status: 401 });
     vi.stubGlobal('fetch', fetchFile);
-    api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: ['notes.docx', 'budget.xlsx', 'old.doc', 'old.xls', 'slides.pptx', 'book.epub', 'book.mobi'].map(name => ({ name, size: 42, image: false, provider: 'nas' })) });
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: ['notes.docx', 'budget.xlsx', 'old.doc', 'old.xls', 'slides.pptx'].map(name => ({ name, size: 42, image: false, provider: 'nas' })) });
     await openPage();
     const dialog = element<HTMLDialogElement>('#preview');
     Object.defineProperty(dialog, 'showModal', { value: vi.fn() });
     expect(fetchFile).not.toHaveBeenCalled();
     expect(element('[aria-label="Preview budget.xlsx"]')).not.toBeNull();
-    for (const name of ['old.doc', 'old.xls', 'slides.pptx', 'book.epub', 'book.mobi']) {
+    for (const name of ['old.doc', 'old.xls', 'slides.pptx']) {
       expect(element(`[aria-label="Preview ${name}"]`)).toBeNull();
     }
     element<HTMLButtonElement>('[aria-label="Preview notes.docx"]').click();
@@ -405,6 +418,89 @@ describe('Dropfiles', () => {
     expect(element('.office-preview [role="alert"]').textContent).toContain('Could not retrieve');
     expect(element('.office-preview a[download]')).not.toBeNull();
     expect(element('.office-preview [contenteditable]')).toBeNull();
+  });
+
+  it.each(['epub', 'mobi'])('opens a private read-only %s preview on demand', async format => {
+    const fetchFile = vi.fn().mockResolvedValue({ ok: false, status: 401 });
+    vi.stubGlobal('fetch', fetchFile);
+    const name = `book.${format}`;
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [{ name, size: 100, image: false, provider: 'nas' }] });
+    await openPage();
+    const dialog = element<HTMLDialogElement>('#preview');
+    Object.defineProperty(dialog, 'showModal', { value: vi.fn() });
+    expect(fetchFile).not.toHaveBeenCalled();
+    element<HTMLButtonElement>(`[aria-label="Preview ${name}"]`).click();
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fetchFile).toHaveBeenCalledOnce());
+    fixture.detectChanges();
+    expect(api.downloadUrl).toHaveBeenCalledWith(name, '', 'nas');
+    expect(element('.ebook-preview').textContent).toContain('Read-only text preview');
+    expect(element('.ebook-preview [role="alert"]').textContent).toContain('Could not retrieve');
+    expect(element('.ebook-preview a[download]').getAttribute('download')).toBe(name);
+  });
+
+  it('previews search results in their original folders and keeps the results open', async () => {
+    const folder = 'Archive/Project files';
+    searchApi.searchFiles.mockResolvedValue({
+      matches: ['cover.png', 'clip.mov', 'letter.docx', 'reader.epub', 'guide.pdf', 'plain.txt'].map(name => ({ name, folder, size: 42, type: 'File', createdAt: 0, modifiedAt: 0 })),
+      candidates: [], partial: false, contentOmitted: 0,
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+    vi.mocked(api.downloadUrl).mockImplementation((name, folder = '', provider = 'local') => `/api/download?${new URLSearchParams({ name, folder, provider })}`);
+    await openPage();
+    app.currentProvider.set('nas');
+    fixture.detectChanges();
+    const input = element<HTMLInputElement>('.file-search input[type="search"]');
+    input.value = 'project';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    element('.file-search').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const dialog = element<HTMLDialogElement>('#preview');
+    Object.defineProperty(dialog, 'showModal', { value: vi.fn() });
+    const click = (name: string) => {
+      element<HTMLButtonElement>(`.search-results [aria-label="Preview ${name}"]`).click();
+      fixture.detectChanges();
+    };
+    expect(element('.search-results [aria-label="Preview plain.txt"]')).toBeNull();
+    const pdf = element<HTMLAnchorElement>('.search-results [aria-label="Preview guide.pdf (opens in a new tab)"]');
+    expect(pdf.target).toBe('_blank');
+    expect(pdf.getAttribute('href')).toBe('/api/preview?name=guide.pdf&folder=Archive%2FProject+files&provider=nas');
+    click('cover.png');
+    expect(element('#preview-image').getAttribute('src')).toBe('/api/image?name=cover.png&folder=Archive%2FProject+files&provider=nas');
+    expect(element('[aria-label="Next image"]')).toBeNull();
+    click('clip.mov');
+    expect(element('video').getAttribute('src')).toBe('/api/preview?name=clip.mov&folder=Archive%2FProject+files&provider=nas');
+    click('letter.docx');
+    expect(element('app-office-preview')).not.toBeNull();
+    expect(app.activePreview()).toMatchObject({ kind: 'office', url: '/api/download?name=letter.docx&folder=Archive%2FProject+files&provider=nas' });
+    click('reader.epub');
+    expect(element('app-ebook-preview')).not.toBeNull();
+    expect(app.activePreview()).toMatchObject({ kind: 'ebook', url: '/api/download?name=reader.epub&folder=Archive%2FProject+files&provider=nas' });
+    expect(app.currentFolder()).toBe('');
+    expect(element('.search-results')).not.toBeNull();
+  });
+
+  it('defers NAS image previews and shows a download fallback if the image won’t load', async () => {
+    api.images.mockResolvedValue({ folder: 'My NAS', images: [], files: [{ name: 'nas.png', size: 2, image: true, provider: 'nas' }] });
+    await openPage();
+    app.providers.set([{ id: 'local', type: 'local', label: 'Local disk', enabled: true, status: 'ready', message: '' }, { id: 'nas', type: 'smb', label: 'My NAS', enabled: true, status: 'ready', message: '' }]);
+    api.images.mockResolvedValueOnce({ folder: 'My NAS', images: [], files: [{ name: 'nas.png', size: 2, image: true, provider: 'nas' }] });
+    await app.chooseProvider('nas');
+    await openPage();
+    const entry = app.entries()[0];
+    expect(app.onDemandImage(entry)).toBe(true);
+    expect(element<HTMLElement>('.thumbnail.media-thumbnail svg use').getAttribute('href')).toBe('#picture');
+    const dialog = element<HTMLDialogElement>('#preview');
+    Object.defineProperty(dialog, 'showModal', { value: vi.fn() });
+    element<HTMLButtonElement>('.thumbnail').click();
+    fixture.detectChanges();
+    expect(app.activePreview()).toMatchObject({ kind: 'image', downloadUrl: expect.stringContaining('/api/download?name=nas.png') });
+    expect(element('#preview-image')).not.toBeNull();
+    element<HTMLImageElement>('#preview-image').dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(element('.image-preview-content [role="status"]')).not.toBeNull();
+    expect(element<HTMLAnchorElement>('.image-preview-content a[download]').getAttribute('download')).toBe('nas.png');
   });
 
   it('previews a queued image without trying to preview a text file', async () => {

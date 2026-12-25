@@ -101,7 +101,7 @@ export class OfficePreviewComponent implements OnInit, OnDestroy {
 
   private fail(err: unknown) {
     if (!this.abort.signal.aborted) {
-      const message = err instanceof Error && (/^This Office file |^Could not retrieve this file/.test(err.message)) ? err.message :
+      const message = err instanceof Error && (/^This (?:Office )?file |^Could not retrieve this file/.test(err.message)) ? err.message :
         'This Office file couldn’t be previewed. It may be damaged or password-protected.';
       this.error.set(message);
     }

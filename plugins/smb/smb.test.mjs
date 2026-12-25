@@ -123,15 +123,40 @@ test('interrupted non-atomic publications stay hidden and cannot be downloaded a
   assert.equal(await readFile(path.join(root, 'partial.txt'), 'utf8'), 'partial'); // No destructive auto-repair.
 });
 
-test('quota/permission errors are typed; remote-operation concurrency is bounded', async t => {
+test('quota and permission errors are typed', async () => {
   assert.equal(storageError({ code: 'ENOSPC' }).status, 507);
   assert.equal(storageError({ code: 'EDQUOT' }).status, 507);
   assert.equal(storageError({ code: 'EACCES' }).status, 403);
   const broken = filesystemProvider({ id: 'broken', type: 'smb', acquire: async () => { throw Object.assign(new Error('private path'), { code: 'EDQUOT' }); } });
   await assert.rejects(broken.uploadStream('', 'x', Readable.from(['x'])));
-  const { provider } = await fixture(t);
-  await provider.withAccess(async () => provider.withAccess(async () => {
-    await assert.rejects(provider.list(), error => error.code === 'storage-busy');
-  }));
-  assert.deepEqual(await provider.list(), []);
+});
+
+test('SMB operations wait for a stream slot, with a bounded and cancellable queue', async t => {
+  const { provider, root } = await fixture(t);
+  await writeFile(path.join(root, 'fixture.txt'), 'content');
+  const active = await provider.downloadStream('', 'fixture.txt');
+  const ready = Promise.withResolvers(), release = Promise.withResolvers();
+  const held = provider.withAccess(() => { ready.resolve(); return release.promise; });
+  await ready.promise;
+  const controller = new AbortController();
+  const cancelled = assert.rejects(provider.list('', { signal: controller.signal }), { code: 'cancelled' });
+  const started = [];
+  const queued = Array.from({ length: 15 }, (_, i) => provider.withAccess(() => { started.push(i); }));
+  try {
+    await assert.rejects(provider.list(), { code: 'storage-busy' });
+    assert.deepEqual(started, []); // Both slots are still occupied.
+    controller.abort();
+    await cancelled;
+    const next = provider.withAccess(() => { started.push(15); });
+    active.stream.destroy(); // Closing the preview stream returns its lease.
+    await Promise.all([...queued, next]);
+    assert.deepEqual(started, Array.from({ length: 16 }, (_, i) => i));
+  } finally {
+    controller.abort();
+    active.stream.destroy();
+    release.resolve();
+    await held;
+    await Promise.allSettled(queued);
+  }
+  assert.equal((await provider.list())[0].name, 'fixture.txt');
 });

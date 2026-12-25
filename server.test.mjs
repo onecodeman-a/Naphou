@@ -50,6 +50,7 @@ test('Node backend supports the app API and serves the frontend', async t => {
   assert.equal(home.status, 200);
   assert.match(await home.text(), /app-dropfiles/);
   assert.equal((await get('/api/links')).status, 401);
+  assert.equal((await get('/api/search?q=note')).status, 401);
   const shareRedirect = await fetch(base + '/share/note?id=1', { redirect: 'manual' });
   assert.equal(shareRedirect.status, 302);
   assert.equal(shareRedirect.headers.get('location'), '/?next=%2Fshare%2Fnote%3Fid%3D1');
@@ -107,6 +108,12 @@ test('Node backend supports the app API and serves the frontend', async t => {
   const listing = await (await get('/api/images')).json();
   assert.equal(listing.files.length, 3);
   assert.equal(listing.images[0].name, 'pixel.png');
+  assert.equal((await get('/api/search?q=a')).status, 400);
+  const matchingMetadata = await (await get('/api/search?q=NOTE+document+11+bytes')).json();
+  assert.deepEqual(matchingMetadata.matches.map(file => [file.name, file.folder, file.size]), [['note.txt', '', 11]]);
+  const matchingType = await (await get('/api/search?q=IMAGE+PNG')).json();
+  assert.deepEqual(matchingType.matches.map(file => file.name), ['pixel.png']);
+  assert.deepEqual(matchingType.candidates, []);
   const image = await get('/api/image?name=pixel.png');
   assert.equal(image.status, 200);
   assert.equal(image.headers.get('content-type'), 'image/png');
@@ -149,9 +156,34 @@ test('Node backend supports the app API and serves the frontend', async t => {
     assert.match(document.headers.get('Content-Disposition'), /^inline;/);
     assert.equal(await document.text(), pdf);
     assert.equal((await get('/api/preview?name=fake.pdf')).status, 415);
+    const searchable = await (await get('/api/search?q=unmatched+terms&content=1')).json();
+    assert.deepEqual(searchable.matches, []);
+    assert.deepEqual(searchable.candidates.map(file => file.name), ['fake.pdf', 'sample.pdf']);
     assert.equal((await get('/api/preview?name=note.txt')).status, 415);
     assert.match((await get('/api/download?name=sample.pdf')).headers.get('Content-Disposition'), /^attachment;/);
     await postJson('/api/trash/files/move', { folder: '', names: ['movie.mp4', 'sample.pdf', 'fake.pdf'] });
+    for (const { key } of await (await get('/api/trash')).json()) {
+      assert.equal((await postJson('/api/trash/files', { key, action: 'purge' })).status, 200);
+    }
+  });
+  await t.test('serves private QuickTime previews with byte ranges for modern and older MOV files', async () => {
+    const fixtures = [
+      ['modern.MOV', Buffer.from('\0\0\0\x10ftypqt  \0\0\0\0')],
+      ['classic.mov', Buffer.from('\0\0\0\x08wide\0\0\0\x0cmdatdata')],
+    ];
+    for (const [name, bytes] of fixtures) {
+      assert.equal((await upload(name, bytes)).status, 201);
+      const route = `/api/preview?name=${name}`;
+      assert.equal((await fetch(base + route)).status, 401);
+      const preview = await get(route, { headers: { Range: 'bytes=4-7' } });
+      assert.equal(preview.status, 206);
+      assert.equal(preview.headers.get('Content-Type'), 'video/quicktime');
+      assert.equal(preview.headers.get('Content-Range'), `bytes 4-7/${bytes.length}`);
+      assert.deepEqual(Buffer.from(await preview.arrayBuffer()), bytes.subarray(4, 8));
+    }
+    assert.equal((await upload('fake.mov', Buffer.from('\0\0\0\x04mdat'))).status, 201);
+    assert.equal((await get('/api/preview?name=fake.mov')).status, 415);
+    await postJson('/api/trash/files/move', { folder: '', names: ['modern.MOV', 'classic.mov', 'fake.mov'] });
     for (const { key } of await (await get('/api/trash')).json()) {
       assert.equal((await postJson('/api/trash/files', { key, action: 'purge' })).status, 200);
     }
@@ -260,6 +292,7 @@ test('Node backend supports the app API and serves the frontend', async t => {
   const folders = await (await get('/api/folders')).json();
   assert.deepEqual(folders, [{ path: 'subfolder', depth: 0 }]);
   assert.equal((await get('/api/images?folder=subfolder')).status, 200);
+  assert.deepEqual((await (await get('/api/search?q=subfolder+note')).json()).matches.map(file => file.folder), ['subfolder']);
   const trashName = 'note (1).txt', query = `?name=${encodeURIComponent(trashName)}`;
   const trashShare = `/share/file${query}`;
   assert.equal((await postJson('/api/share', { key: trashShare, enabled: true })).status, 200);

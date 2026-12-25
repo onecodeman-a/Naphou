@@ -224,8 +224,12 @@ footer { padding: 18px 0 22px; display: flex; justify-content: center; align-ite
 #message { margin-top: 12px; padding: 10px 13px; border-radius: 8px; font-size: 13px; background: #f2edfc; overflow-wrap: anywhere; }
 #message.error { color: #8d253f; background: #fff0f2; }
 #file-list { list-style: none; margin: 0; padding: 0; }
-.pagination { display: flex; justify-content: center; align-items: center; gap: 12px; padding: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+.pagination { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; padding: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .pagination .button { min-height: 34px; padding: 7px 12px; border: 1px solid var(--line); background: #fff; color: var(--ink); }
+@media (max-width: 600px) {
+  .pagination span { order: -1; width: 100%; text-align: center; }
+  .pagination .button { padding-inline: 8px; }
+}
 .file-row { min-height: 64px; display: flex; align-items: center; gap: 11px; padding: 10px 14px; }
 .file-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; flex: none; }
 .file-row + .file-row { border-top: 1px solid var(--line); }
@@ -263,6 +267,7 @@ footer { padding: 18px 0 22px; display: flex; justify-content: center; align-ite
 #preview-image { display: block; min-width: 0; max-width: 100%; max-height: 75vh; object-fit: contain; margin: auto; }
 .preview-body { display: flex; align-items: center; gap: 8px; padding: 0 10px 10px; }
 .playback-preview { flex-direction: column; align-items: flex-start; }
+.image-preview-content { display: grid; justify-items: start; min-width: 0; gap: 8px; }
 .video-preview video { display: block; width: min(80vw, 780px); max-width: 100%; max-height: 68vh; background: #18151f; border-radius: 8px; }
 .audio-preview audio { display: block; width: min(75vw, 440px); max-width: 100%; }
 .preview-nav { width: 42px; height: 52px; flex: none; border: 0; border-radius: 9px; background: #f2edfc; color: var(--purple); font-size: 34px; line-height: 1; cursor: pointer; }

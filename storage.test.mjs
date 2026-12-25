@@ -251,6 +251,9 @@ test('HTTP storage settings stay private; an offline default never falls back, w
   assert.deepEqual(await (await call('/api/trash')).json(), [trashEntry]);
   await assert.rejects(readFile(path.join(localRoot, 'archived.txt')), { code: 'ENOENT' });
   assert.equal((await call('/api/images?provider=nas')).status, 503);
+  assert.equal((await call('/api/search?q=local&provider=nas')).status, 503);
+  const localSearch = await (await call('/api/search?q=local&provider=local')).json();
+  assert.deepEqual(localSearch.matches.map(file => file.name), ['local.txt']);
   assert.equal((await call('/api/notes')).status, 200);
   assert.equal((await post('/api/storage', { id: 'nas', action: 'update', root: '/arbitrary' })).status, 400);
   assert.equal((await post('/api/storage', { id: 'nas', action: 'update', makeDefault: true })).status, 503);

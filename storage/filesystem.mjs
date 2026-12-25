@@ -41,9 +41,9 @@ function durableSink(handle) {
   });
 }
 const pendingFailure = () => new StorageError('pending-transfer', 'A transfer is in progress or was interrupted in this folder. Retry after it finishes; persistent failures need operator inspection. Existing metadata was preserved.', 409);
-async function pendingNames(directory) {
+async function pendingNames(directory, entries) {
   const names = new Set();
-  for (const item of await readdir(directory)) if (item.startsWith('.dropfiles-pending-')) {
+  for (const item of entries ?? await readdir(directory)) if (item.startsWith('.dropfiles-pending-')) {
     let handle;
     try {
       handle = await open(path.join(directory, item), constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -147,8 +147,12 @@ export function filesystemProvider({ id, type, acquire, copy = false }) {
       };
       const regular = async (folder, name) => {
         const file = await filePath(folder, name);
-        if (copy && (await pendingNames(path.dirname(file))).size) throw pendingFailure();
-        if (copy && !(await readdir(path.dirname(file))).includes(name)) throw new Error('invalid-folder');
+        if (copy) {
+          const directory = path.dirname(file);
+          const names = await readdir(directory);
+          if ((await pendingNames(directory, names)).size) throw pendingFailure();
+          if (!names.includes(name)) throw new Error('invalid-folder');
+        }
         const info = await lstat(file);
         if (!info.isFile() || info.isSymbolicLink()) throw new Error('invalid-folder');
         return { file, info };
@@ -182,9 +186,10 @@ export function filesystemProvider({ id, type, acquire, copy = false }) {
         publish: (source, directory, name) => uniquePublish(source, directory, name, { copy, signal }),
         async list(folder = '') {
           const directory = await folderPath(root, folder, false, { exactCase: copy });
-          if (copy && (await pendingNames(directory)).size) throw pendingFailure();
+          const items = await readdir(directory, { withFileTypes: true });
+          if (copy && (await pendingNames(directory, items.map(item => item.name))).size) throw pendingFailure();
           const entries = [];
-          for (const item of await readdir(directory, { withFileTypes: true })) {
+          for (const item of items) {
             if (!validName(item.name) || item.isSymbolicLink()) continue;
             // Never interpret a failed remote stat as a deleted file.
             const info = await lstat(path.join(directory, item.name));
@@ -286,7 +291,7 @@ export function filesystemProvider({ id, type, acquire, copy = false }) {
           return candidate;
         },
       };
-      try { return await action(scoped); }
+      try { signal?.throwIfAborted(); return await action(scoped); }
       catch (error) { if (type === 'smb' || error instanceof StorageError) throw storageError(error); throw error; }
       finally { finished = true; if (!streams.size) await release(); }
     },

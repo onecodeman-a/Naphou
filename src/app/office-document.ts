@@ -19,13 +19,18 @@ const children = (node: Element, name: string) => Array.from(node.children).filt
 const child = (node: Element, name: string) => children(node, name)[0];
 
 export async function fetchOfficeDocument(url: string, kind: OfficeKind, signal: AbortSignal): Promise<OfficeDocument> {
+  return parseOfficeDocument(await downloadForInspection(url, MAX_OFFICE_BYTES, signal), kind, signal);
+}
+
+export async function downloadForInspection(url: string, maxBytes: number, signal: AbortSignal): Promise<Blob> {
+  const downloadTooLarge = () => new Error('This file is too large to preview. Download it instead.');
   const target = new URL(url, window.location.href);
-  if (target.origin !== window.location.origin || target.pathname !== '/api/download') throw invalid();
+  if (target.origin !== window.location.origin || target.pathname !== '/api/download') throw new Error('Could not retrieve this file for preview.');
   const response = await fetch(target, { credentials: 'same-origin', redirect: 'error', signal });
   if (!response.ok || !response.body) throw new Error('Could not retrieve this file for preview.');
-  if (Number(response.headers.get('content-length')) > MAX_OFFICE_BYTES) {
+  if (Number(response.headers.get('content-length')) > maxBytes) {
     await response.body.cancel();
-    throw tooLarge();
+    throw downloadTooLarge();
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -35,15 +40,14 @@ export async function fetchOfficeDocument(url: string, kind: OfficeKind, signal:
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > MAX_OFFICE_BYTES) { await reader.cancel(); throw tooLarge(); }
+      if (total > maxBytes) { await reader.cancel(); throw downloadTooLarge(); }
       chunks.push(new Uint8Array(value));
     }
   } finally { reader.releaseLock(); }
-  return parseOfficeDocument(new Blob(chunks), kind, signal);
+  return new Blob(chunks);
 }
 
-/** Read package XML only. Do not render embedded HTML, follow external links, or execute Office content. */
-export async function parseOfficeDocument(file: Blob | Uint8Array, kind: OfficeKind, signal?: AbortSignal): Promise<OfficeDocument> {
+export async function openTextPackage(file: Blob | Uint8Array, signal?: AbortSignal) {
   if ((file instanceof Blob ? file.size : file.byteLength) > MAX_OFFICE_BYTES) throw tooLarge();
   const reader = new ZipReader(file instanceof Blob ? new BlobReader(file) : new Uint8ArrayReader(file), { useWebWorkers: false });
   const files = new Map<string, FileEntry>();
@@ -58,7 +62,7 @@ export async function parseOfficeDocument(file: Blob | Uint8Array, kind: OfficeK
     }
   } finally { await reader.close(); }
 
-  const readXml = async (path: string) => {
+  const readText = async (path: string) => {
     signal?.throwIfAborted();
     const entry = files.get(path);
     if (!entry || entry.encrypted) throw invalid();
@@ -72,13 +76,23 @@ export async function parseOfficeDocument(file: Blob | Uint8Array, kind: OfficeK
       text.push(decoder.decode(chunk, { stream: true }));
     } }), { signal, useWebWorkers: false, checkSignature: true });
     text.push(decoder.decode());
-    const xml = text.join('');
-    // Refuse DTDs/entities and never import document nodes into the live DOM.
-    if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw invalid();
-    const doc = new DOMParser().parseFromString(xml, 'application/xml');
-    if (doc.getElementsByTagNameNS('*', 'parsererror').length || !doc.documentElement) throw invalid();
-    return doc.documentElement;
+    return text.join('');
   };
+  return { readText, has: (path: string) => files.has(path) };
+}
+
+export function parsePackageXml(xml: string) {
+  // Refuse DTDs/entities and never import document nodes into the live DOM.
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw invalid();
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (doc.getElementsByTagNameNS('*', 'parsererror').length || !doc.documentElement) throw invalid();
+  return doc.documentElement;
+}
+
+/** Read package XML only. Do not render embedded HTML, follow external links, or execute Office content. */
+export async function parseOfficeDocument(file: Blob | Uint8Array, kind: OfficeKind, signal?: AbortSignal): Promise<OfficeDocument> {
+  const archive = await openTextPackage(file, signal);
+  const readXml = async (path: string) => parsePackageXml(await archive.readText(path));
   const relationships = async (part = '') => {
     const slash = part.lastIndexOf('/') + 1;
     const relPath = part ? `${part.slice(0, slash)}_rels/${part.slice(slash)}.rels` : '_rels/.rels';
@@ -122,7 +136,7 @@ export async function parseOfficeDocument(file: Blob | Uint8Array, kind: OfficeK
   };
 }
 
-function packagePath(base: string, target: string): string {
+export function packagePath(base: string, target: string): string {
   const decoded = decodeURIComponent(target);
   if (!decoded || /[\\:?#\u0000-\u001f]/.test(decoded) || decoded.startsWith('//')) throw invalid();
   const parts = decoded.startsWith('/') ? [] : base.split('/').slice(0, -1);
