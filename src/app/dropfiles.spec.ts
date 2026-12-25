@@ -226,6 +226,41 @@ describe('Dropfiles', () => {
     expect(element('[aria-label="Folder settings"]')).not.toBeNull();
   });
 
+  it('expands and collapses folder branches without navigating', async () => {
+    api.folderTree.mockResolvedValue([
+      { path: 'Trips', depth: 0 }, { path: 'Trips/Photos', depth: 1 },
+      { path: 'Trips/Photos/Day one', depth: 2 }, { path: 'Work', depth: 0 },
+    ]);
+    await openPage();
+    const links = (path: string) => element(`.folder-link[title="${path}"]`);
+    const click = (selector: string) => {
+      element<HTMLButtonElement>(selector).click();
+      fixture.detectChanges();
+    };
+    expect(links('Trips/Photos')).toBeNull();
+    click('[aria-label="Expand Trips"]');
+    expect(links('Trips/Photos')).not.toBeNull();
+    expect(links('Trips/Photos/Day one')).toBeNull();
+    click('[aria-label="Expand Trips/Photos"]');
+    expect(links('Trips/Photos/Day one')).not.toBeNull();
+    click('[aria-label="Collapse Trips"]');
+    expect(links('Trips/Photos')).toBeNull();
+    expect(links('Work')).not.toBeNull();
+    expect(api.images).toHaveBeenCalledTimes(1);
+    click('.folder-sidebar-toggle');
+    expect(element<HTMLElement>('#folder-tree').hidden).toBe(true);
+    click('.folder-sidebar-toggle');
+    expect(element<HTMLElement>('#folder-tree').hidden).toBe(false);
+  });
+
+  it('opens the ancestors of a restored nested folder', async () => {
+    api.folderTree.mockResolvedValue([{ path: 'Trips', depth: 0 }, { path: 'Trips/Photos', depth: 1 }]);
+    api.state.mockResolvedValue({ tab: 'files', folder: 'Trips/Photos', view: 'list' });
+    await openPage();
+    expect(element('[aria-label="Collapse Trips"]').getAttribute('aria-expanded')).toBe('true');
+    expect(element('.folder-navigation [aria-current="location"]').textContent).toContain('Photos');
+  });
+
   it('shows server storage locations and folder sizes on the settings page', async () => {
     await openPage();
     app.setTab('settings');

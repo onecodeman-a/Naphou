@@ -32,11 +32,16 @@
   <main [class.settings-page]="activeTab() === 'settings'" [class.files-page]="activeTab() === 'files'">
     @if (activeTab() === 'files') {
       <aside class="folder-sidebar" aria-label="Folder navigation">
-        <h2>Folders</h2>
-        <nav class="folder-navigation" aria-label="Folder structure">
-          <button type="button" [attr.aria-current]="!currentFolder() ? 'location' : null" [disabled]="busy() || loading()" (click)="chooseFolder('')"><svg><use href="#folder"/></svg><span>Root</span></button>
-          @for (node of folderTree(); track node.path) {
-            <button type="button" [attr.aria-current]="node.path === currentFolder() ? 'location' : null" [style.padding-left.px]="24 + node.depth * 16" [title]="node.path" [disabled]="busy() || loading()" (click)="chooseFolder(node.path)"><svg><use href="#folder"/></svg><span>{{ node.path.split('/').at(-1) }}</span></button>
+        <h2><button type="button" class="folder-sidebar-toggle" aria-controls="folder-tree" [attr.aria-expanded]="folderSidebarOpen()" (click)="folderSidebarOpen.update(open => !open)"><span>Folders</span><span aria-hidden="true">{{ folderSidebarOpen() ? '▾' : '▸' }}</span></button></h2>
+        <nav id="folder-tree" class="folder-navigation" aria-label="Folder structure" [hidden]="!folderSidebarOpen()">
+          <button class="folder-link folder-root" type="button" [attr.aria-current]="!currentFolder() ? 'location' : null" [disabled]="busy() || loading()" (click)="chooseFolder('')"><svg><use href="#folder"/></svg><span>Root</span></button>
+          @for (node of visibleFolders(); track node.path) {
+            <div class="folder-row" [style.--folder-depth]="node.depth > 4 ? 4 : node.depth">
+              @if (folderBranches().has(node.path)) {
+                <button type="button" class="folder-branch-toggle" [attr.aria-label]="(expandedFolders().has(node.path) ? 'Collapse ' : 'Expand ') + node.path" [attr.aria-expanded]="expandedFolders().has(node.path)" (click)="toggleFolderBranch(node.path)">{{ expandedFolders().has(node.path) ? '▾' : '▸' }}</button>
+              }
+              <button class="folder-link" type="button" [attr.aria-current]="node.path === currentFolder() ? 'location' : null" [title]="node.path" [disabled]="busy() || loading()" (click)="chooseFolder(node.path)"><svg><use href="#folder"/></svg><span>{{ node.path.split('/').at(-1) }}</span></button>
+            </div>
           }
         </nav>
       </aside>

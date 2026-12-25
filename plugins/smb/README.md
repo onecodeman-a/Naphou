@@ -2,7 +2,22 @@
 
 This trusted, bundled **server-side** storage plugin uses a share already mounted by the Linux host. It does not connect to SMB servers, mount shares, collect NAS credentials, install code or accept arbitrary paths from the browser. Windows/NAS SMB servers are supported through a Linux SMB3 client mount; native Windows application-host mount verification is not implemented.
 
-## Host setup (operator action, not performed by the app)
+## Interactive setup on Ubuntu
+
+On the Linux host running Naphou, install `cifs-utils` (`sudo apt install cifs-utils`), then run from the project directory:
+
+```sh
+sudo bash scripts/setup-smb.sh
+```
+
+Use a dedicated NAS account with read/create/modify/delete access only to the intended share. The script asks for the Linux app user, NAS host and share, destination ID, mount directory name, and NAS credentials. It reads the password without echoing it and creates `/etc/naphou/<mount-directory>.credentials` as a root-owned `0600` file. If that file already exists with the correct permissions, it is reused. The script mounts and checks the share, registers it in `/etc/naphou/smb-mounts.json`, writes `/etc/naphou/smb.env`, and optionally adds an `/etc/fstab` entry. It does not install or restart the app service.
+
+- **systemd:** Add `EnvironmentFile=/etc/naphou/smb.env` under `[Service]` in the service or a drop-in (replace an old SMB environment file if present). Then reload systemd and restart the service. For a user service, use `systemctl --user daemon-reload` and `systemctl --user restart naphou`.
+- **Manual start:** Load the settings with `set -a; . /etc/naphou/smb.env; set +a`, then start Naphou with your usual command and arguments.
+
+In Naphou, open **Settings → Storage destinations → Test connection** to verify write access, then select the destination in **Files**. If you already configured a share manually and it works, you don't need to rerun setup for that share.
+
+## Manual host setup (operator action, not performed by the app)
 
 1. Create a dedicated NAS/Windows share or app directory and a restricted service account. Grant only the read/create/modify/delete permissions needed within that location. Windows share permissions **and** NTFS permissions must permit those operations; NAS ACLs must agree with the mounted UID/GID. Do not use a NAS administrator account.
 2. Enable SMB3 (prefer 3.1.1) and encryption where supported. Do not expose SMB to the public internet; use a trusted LAN/VPN.

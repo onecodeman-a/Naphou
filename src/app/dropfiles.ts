@@ -14,6 +14,7 @@ interface Entry {
 const isImage = (file: File) => file.type.startsWith('image/') ||
   (!file.type && /\.(apng|avif|bmp|gif|heic|heif|ico|jfif|jpe?g|png|svg|tiff?|webp)$/i.test(file.name));
 const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
+const parentFolder = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] ?? char);
 
@@ -62,6 +63,18 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly trash = signal<import('./dropfiles-api').TrashItem[]>([]);
   readonly notes = this.links;
   readonly folderTree = signal<FolderNode[]>([]);
+  readonly folderSidebarOpen = signal(true);
+  readonly expandedFolders = signal(new Set<string>());
+  readonly folderBranches = computed(() => new Set(this.folderTree().map(node => parentFolder(node.path))));
+  readonly visibleFolders = computed(() => {
+    const expanded = this.expandedFolders();
+    return this.folderTree().filter(node => {
+      for (let parent = parentFolder(node.path); parent; parent = parentFolder(parent)) {
+        if (!expanded.has(parent)) return false;
+      }
+      return true;
+    });
+  });
   readonly folderSizes = signal<{ total: number; folders: Record<string, number> }>({ total: 0, folders: {} });
   readonly expandedSizeFolders = signal(new Set<string>());
   readonly storageLocations = signal<StorageLocation[]>([]);
@@ -168,7 +181,10 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       if (state.tab === 'files' || state.tab === 'links') this.activeTab.set(state.tab);
       else if (state.tab === 'notes') this.activeTab.set('links');
       if (state.view === 'list' || state.view === 'tiles') this.viewMode.set(state.view);
-      if (typeof state.folder === 'string') this.currentFolder.set(state.folder);
+      if (typeof state.folder === 'string') {
+        this.currentFolder.set(state.folder);
+        this.expandFolderAncestors(state.folder);
+      }
       if (typeof state.provider === 'string') { this.currentProvider.set(state.provider); this.api.provider = state.provider; }
     } catch { /* Keep defaults if saved app state is unavailable. */ }
     if (this.destroyed) return;
@@ -293,7 +309,8 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     ++this.listingVersion;
     for (const entry of this.entries()) this.release(entry);
     this.entries.set([]); this.selected.set(new Set());
-    this.folderTree.set([]); this.folderSizes.set({ total: 0, folders: {} }); this.subfolders.set([]);
+    this.folderTree.set([]); this.expandedFolders.set(new Set());
+    this.folderSizes.set({ total: 0, folders: {} }); this.subfolders.set([]);
     this.currentFolder.set(''); this.filePage.set(1); this.folder.set('Connecting to server…');
     this.currentProvider.set(id); this.api.provider = id;
     this.saveUiState();
@@ -691,7 +708,11 @@ export class DropfilesComponent implements OnInit, OnDestroy {
           file: { ...file, provider: file.provider ?? provider }, saved: true, previewUrl: file.image === false ? undefined : imageUrl(file.name, destination, file.provider ?? provider),
         }))];
       });
-      if (changed) { this.selectAll(false); this.filePage.set(1); }
+      if (changed) {
+        this.expandFolderAncestors(destination);
+        this.selectAll(false);
+        this.filePage.set(1);
+      }
       this.setFilePage(this.filePage());
       void this.refreshShared(this.entries().filter(entry => entry.saved).map(entry => this.fileShareUrl(entry)));
     } catch (error) {
@@ -707,6 +728,22 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     this.folderMenuOpen.set(false);
     this.newFolderName.set('');
     dialog.showModal();
+  }
+
+  private expandFolderAncestors(path: string) {
+    this.expandedFolders.update(expanded => {
+      const next = new Set(expanded);
+      for (let parent = parentFolder(path); parent; parent = parentFolder(parent)) next.add(parent);
+      return next;
+    });
+  }
+
+  toggleFolderBranch(path: string) {
+    this.expandedFolders.update(expanded => {
+      const next = new Set(expanded);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
   }
 
   chooseFolder(destination: string) {

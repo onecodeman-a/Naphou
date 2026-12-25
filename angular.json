@@ -18,6 +18,11 @@
             "tsConfig": "tsconfig.app.json",
             "outputPath": "dist/naphou",
             "outputHashing": "all",
+            "optimization": {
+              "styles": {
+                "inlineCritical": false
+              }
+            },
             "styles": [
               "src/styles.css"
             ],
