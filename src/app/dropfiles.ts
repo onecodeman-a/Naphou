@@ -900,6 +900,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       : Array.from(transfer.files);
     this.addFiles(files);
     if (directories.some(Boolean)) this.notice.set({ text: 'Add individual files rather than folders.', error: true });
+    if (files.length) void this.saveFiles();
   }
 
   onWindowDragOver(event: DragEvent) {
