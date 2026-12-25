@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
-import { DropfilesApi, FolderNode, imageUrl, isLinkNote, isLinkText, SavedFile, SavedItem, SavedLink, SavedNote, StorageLocation, StorageProvider, UiState } from './dropfiles-api';
+import { DropfilesApi, FolderNode, imageUrl, mediaPreviewUrl, isLinkNote, isLinkText, SavedFile, SavedItem, SavedLink, SavedNote, StorageLocation, StorageProvider, UiState } from './dropfiles-api';
 import { AuthApi } from './auth-api';
+import { OfficePreviewComponent } from './office-preview';
 
 interface Entry {
   file: SavedFile;
@@ -36,6 +37,7 @@ export function markdownToHtml(markdown: string) {
 
 @Component({
   selector: 'app-dropfiles',
+  imports: [OfficePreviewComponent],
   templateUrl: './dropfiles.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -132,7 +134,8 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   private settingsPoll: ReturnType<typeof setInterval> | undefined;
   readonly savedEntries = computed(() => this.entries().filter(entry => entry.saved));
   readonly notice = signal({ text: '', error: false });
-  readonly activePreview = signal<{ entry: Entry; title: string; url: string } | null>(null);
+  readonly activePreview = signal<({ kind: 'image' } | { kind: 'video' | 'audio'; downloadUrl: string } | { kind: 'office'; format: 'docx' | 'xlsx' }) & { entry: Entry; title: string; url: string } | null>(null);
+  readonly mediaPreviewFailed = signal(false);
   readonly sharedKeys = signal(new Set<string>());
   readonly shareKey = signal('');
   readonly shareEnabled = signal(false);
@@ -975,30 +978,68 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     entry.imageState = state;
   }
 
+  officePreviewKind(entry: Entry): 'docx' | 'xlsx' | null {
+    if (!entry.saved) return null;
+    const name = entry.savedName ?? entry.file.name;
+    return /\.docx$/i.test(name) ? 'docx' : /\.xlsx$/i.test(name) ? 'xlsx' : null;
+  }
+
+  openOfficePreview(entry: Entry, dialog: HTMLDialogElement) {
+    const format = this.officePreviewKind(entry);
+    if (!format) return;
+    const title = entry.savedName ?? entry.file.name;
+    const url = this.api.downloadUrl(title, this.currentFolder(), entry.file.provider ?? this.currentProvider());
+    this.activePreview.set({ kind: 'office', format, entry, title, url });
+    dialog.showModal();
+  }
+
+  mediaPreviewKind(entry: Entry): 'pdf' | 'video' | 'audio' | null {
+    if (!entry.saved) return null;
+    const name = entry.savedName ?? entry.file.name;
+    if (/\.(mp4|webm|mkv)$/i.test(name)) return 'video';
+    if (/\.pdf$/i.test(name)) return 'pdf';
+    return /\.(mp3|m4a|wav|flac|ogg|oga|opus)$/i.test(name) ? 'audio' : null;
+  }
+
+  mediaPreviewUrl(entry: Entry) {
+    return mediaPreviewUrl(entry.savedName ?? entry.file.name, this.currentFolder(), entry.file.provider ?? this.currentProvider());
+  }
+
+  openMediaPreview(entry: Entry, dialog: HTMLDialogElement) {
+    const kind = this.mediaPreviewKind(entry);
+    if (kind !== 'video' && kind !== 'audio') return;
+    const title = entry.savedName ?? entry.file.name;
+    const downloadUrl = this.api.downloadUrl(title, this.currentFolder(), entry.file.provider ?? this.currentProvider());
+    this.mediaPreviewFailed.set(false);
+    this.activePreview.set({ kind, entry, title, url: this.mediaPreviewUrl(entry), downloadUrl });
+    dialog.showModal();
+  }
+
   openPreview(entry: Entry, dialog: HTMLDialogElement) {
     if (!entry.previewUrl) return;
-    this.activePreview.set({ entry, url: entry.previewUrl, title: entry.savedName ?? entry.file.name });
+    this.activePreview.set({ kind: 'image', entry, url: entry.previewUrl, title: entry.savedName ?? entry.file.name });
     dialog.showModal();
   }
 
   changePreview(direction: -1 | 1) {
     const current = this.activePreview();
-    if (!current) return;
+    if (current?.kind !== 'image') return;
     const images = this.sortedEntries().filter(entry => Boolean(entry.previewUrl));
     const index = images.indexOf(current.entry);
     const next = images[index + direction];
-    if (next?.previewUrl) this.activePreview.set({ entry: next, url: next.previewUrl, title: next.savedName ?? next.file.name });
+    if (next?.previewUrl) this.activePreview.set({ kind: 'image', entry: next, url: next.previewUrl, title: next.savedName ?? next.file.name });
   }
 
   canNavigatePreview(direction: -1 | 1) {
     const current = this.activePreview();
-    if (!current) return false;
+    if (current?.kind !== 'image') return false;
     const images = this.sortedEntries().filter(entry => Boolean(entry.previewUrl));
     const index = images.indexOf(current.entry);
     return index + direction >= 0 && index + direction < images.length;
   }
 
   onPreviewKey(event: KeyboardEvent) {
+    if (this.activePreview()?.kind !== 'image') return;
     if (event.key === 'ArrowLeft') { event.preventDefault(); this.changePreview(-1); }
     if (event.key === 'ArrowRight') { event.preventDefault(); this.changePreview(1); }
   }

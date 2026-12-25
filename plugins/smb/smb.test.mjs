@@ -36,6 +36,14 @@ for (const type of ['local', 'smb']) test(`${type} plugin contract: streaming CR
   assert.deepEqual(first, { name: 'sample.txt', size: 7 });
   assert.equal((await provider.uploadStream('', 'sample.txt', Readable.from(['duplicate']))).name, 'sample (1).txt');
   assert.equal((await bytes(await provider.downloadStream('', 'sample.txt'))).toString(), 'one two');
+  const slice = await provider.withAccess(store => store.downloadStream('', 'sample.txt', {
+    verifyHeader: bytes => bytes.toString() === 'one two', selectRange: size => ({ start: 4, end: size - 1 }),
+  }));
+  assert.equal(slice.size, 7);
+  assert.equal((await bytes(slice)).toString(), 'two');
+  await assert.rejects(provider.withAccess(store => store.downloadStream('', 'sample.txt', {
+    verifyHeader: () => false,
+  })), { code: 'unsupported-preview' });
   assert.equal((await provider.stat('', 'sample.txt')).size, 7);
   assert.deepEqual((await provider.list()).map(file => file.name), ['sample (1).txt', 'sample.txt']);
   await assert.rejects(provider.rename('', 'sample.txt', 'sample (1).txt'), error => error.code === (type === 'smb' ? 'conflict' : 'EEXIST'));

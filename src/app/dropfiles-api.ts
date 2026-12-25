@@ -26,13 +26,14 @@ export interface GroupResult { moved: string[]; failed: string[] }
 export interface UploadResult { name: string; provider?: string; id?: string }
 
 const providerRoute = (route: string, provider: string, explicit = false) => provider === 'local' && !explicit ? route : `${route}${route.includes('?') ? '&' : '?'}provider=${encodeURIComponent(provider)}`;
-const endpoint = (path: 'files' | 'image' | 'images' | 'download', name: string, folder = '', provider = 'local') => {
+const endpoint = (path: 'files' | 'image' | 'images' | 'download' | 'preview', name: string, folder = '', provider = 'local') => {
   const params = new URLSearchParams();
   if (name) params.set('name', name);
   if (folder) params.set('folder', folder);
   return providerRoute(`/api/${path}${params.size ? `?${params}` : ''}`, provider);
 };
 export const imageUrl = (name: string, folder = '', provider = 'local') => endpoint('image', name, folder, provider);
+export const mediaPreviewUrl = (name: string, folder = '', provider = 'local') => endpoint('preview', name, folder, provider);
 const uploadHeader = { 'X-Dropfiles-Upload': '1' };
 
 function serverError(error: unknown, fallback: string) {

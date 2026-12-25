@@ -337,6 +337,76 @@ describe('Dropfiles', () => {
     expect(element('#save').textContent?.trim()).toBe('Save 2 files');
   });
 
+  it.each(['mp4', 'webm', 'mkv'])('opens a saved %s on demand and links to the native private PDF preview', async ext => {
+    const movie = `movie.${ext}`;
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [
+      { name: movie, size: 42, image: false, provider: 'nas' },
+      { name: 'guide.pdf', size: 43, image: false, provider: 'nas' },
+      { name: 'plain.txt', size: 44, image: false },
+    ] });
+    await openPage();
+    const pdf = element<HTMLAnchorElement>('a[title="Open PDF preview"]');
+    expect(pdf.getAttribute('href')).toBe('/api/preview?name=guide.pdf&provider=nas');
+    expect(pdf.target).toBe('_blank');
+    expect(element('[aria-label="Preview plain.txt"]')).toBeNull();
+    expect(element('video')).toBeNull();
+    const dialog = element<HTMLDialogElement>('#preview');
+    Object.defineProperty(dialog, 'showModal', { value: vi.fn() });
+    element<HTMLButtonElement>(`[aria-label="Preview ${movie}"]`).click();
+    fixture.detectChanges();
+    const video = element<HTMLVideoElement>('video');
+    expect(video.getAttribute('src')).toBe(`/api/preview?name=${movie}&provider=nas`);
+    expect(video.controls).toBe(true);
+    expect(video.autoplay).toBe(false);
+    video.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(element('.video-preview').textContent).toContain('Download video');
+    expect(element('.video-preview [role="status"]').textContent).toContain('couldn’t be played');
+  });
+
+  it('opens a saved audio preview on demand with a download fallback', async () => {
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [
+      { name: 'track.MP3', size: 42, image: false, provider: 'nas' },
+    ] });
+    await openPage();
+    const dialog = element<HTMLDialogElement>('#preview');
+    Object.defineProperty(dialog, 'showModal', { value: vi.fn() });
+    expect(element('audio')).toBeNull();
+    element<HTMLButtonElement>('[aria-label="Preview track.MP3"]').click();
+    fixture.detectChanges();
+    const audio = element<HTMLAudioElement>('audio');
+    expect(audio.getAttribute('src')).toBe('/api/preview?name=track.MP3&provider=nas');
+    expect(audio.controls).toBe(true);
+    expect(audio.autoplay).toBe(false);
+    audio.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(element('.audio-preview [role="status"]').textContent).toContain('This audio couldn’t be played');
+    expect(element('.audio-preview a').textContent).toContain('Download audio');
+  });
+
+  it('opens read-only previews only for saved DOCX and XLSX Office files', async () => {
+    const fetchFile = vi.fn().mockResolvedValue({ ok: false, status: 401 });
+    vi.stubGlobal('fetch', fetchFile);
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: ['notes.docx', 'budget.xlsx', 'old.doc', 'old.xls', 'slides.pptx', 'book.epub', 'book.mobi'].map(name => ({ name, size: 42, image: false, provider: 'nas' })) });
+    await openPage();
+    const dialog = element<HTMLDialogElement>('#preview');
+    Object.defineProperty(dialog, 'showModal', { value: vi.fn() });
+    expect(fetchFile).not.toHaveBeenCalled();
+    expect(element('[aria-label="Preview budget.xlsx"]')).not.toBeNull();
+    for (const name of ['old.doc', 'old.xls', 'slides.pptx', 'book.epub', 'book.mobi']) {
+      expect(element(`[aria-label="Preview ${name}"]`)).toBeNull();
+    }
+    element<HTMLButtonElement>('[aria-label="Preview notes.docx"]').click();
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fetchFile).toHaveBeenCalledOnce());
+    fixture.detectChanges();
+    expect(api.downloadUrl).toHaveBeenCalledWith('notes.docx', '', 'nas');
+    expect(element('.office-preview').textContent).toContain('Read-only preview');
+    expect(element('.office-preview [role="alert"]').textContent).toContain('Could not retrieve');
+    expect(element('.office-preview a[download]')).not.toBeNull();
+    expect(element('.office-preview [contenteditable]')).toBeNull();
+  });
+
   it('previews a queued image without trying to preview a text file', async () => {
     await openPage();
     app.addFiles([photo, notes]);

@@ -34,6 +34,61 @@ const IMAGE_TYPES = new Map([
   ['.svg', 'image/svg+xml'], ['.tif', 'image/tiff'], ['.tiff', 'image/tiff'], ['.heic', 'image/heic'],
   ['.heif', 'image/heif'], ['.apng', 'image/apng'], ['.jfif', 'image/jpeg'],
 ]);
+const hasFileTypeBox = bytes => bytes.length >= 12 && bytes.toString('latin1', 4, 8) === 'ftyp';
+const oggAudio = { contentType: 'audio/ogg', verifyHeader: bytes => {
+  if (bytes.length < 28 || bytes.toString('latin1', 0, 5) !== 'OggS\0') return false;
+  const packetStart = 27 + bytes[26];
+  return bytes.toString('latin1', packetStart, packetStart + 8) === 'OpusHead' ||
+    bytes.toString('latin1', packetStart, packetStart + 7) === '\x01vorbis';
+} };
+// Inspect only the bounded EBML header prefix, not arbitrary bytes in a track.
+function ebmlWidth(first) {
+  if (!first) return 0;
+  return Math.clz32(first) - 23;
+}
+function ebmlSize(bytes, offset, limit) {
+  const width = ebmlWidth(bytes[offset]);
+  if (!width || offset + width > limit) return null;
+  const mask = 0xff >>> width;
+  let length = bytes[offset] & mask;
+  let unknown = length === mask;
+  for (let i = 1; i < width; i++) {
+    const next = bytes[offset + i];
+    length = length * 256 + next;
+    unknown &&= next === 0xff;
+    if (length > limit) return null;
+  }
+  const start = offset + width;
+  return !unknown && start + length <= limit ? { start, end: start + length } : null;
+}
+function hasEbmlDocType(bytes, expected) {
+  if (bytes.length < 5 || bytes.readUInt32BE(0) !== 0x1a45dfa3) return false;
+  const header = ebmlSize(bytes, 4, bytes.length);
+  if (!header) return false;
+  for (let offset = header.start; offset < header.end;) {
+    const width = ebmlWidth(bytes[offset]);
+    if (!width || width > 4 || offset + width >= header.end) return false;
+    const field = ebmlSize(bytes, offset + width, header.end);
+    if (!field) return false;
+    if (width === 2 && bytes.readUInt16BE(offset) === 0x4282) {
+      return bytes.toString('latin1', field.start, field.end) === expected;
+    }
+    offset = field.end;
+  }
+  return false;
+}
+const PREVIEW_TYPES = new Map([
+  ['.mp4', { contentType: 'video/mp4', verifyHeader: hasFileTypeBox }],
+  ['.webm', { contentType: 'video/webm', verifyHeader: bytes => hasEbmlDocType(bytes, 'webm') }],
+  ['.mkv', { contentType: 'video/x-matroska', verifyHeader: bytes => hasEbmlDocType(bytes, 'matroska') }],
+  ['.pdf', { contentType: 'application/pdf', verifyHeader: bytes => /^%PDF-[12]\.\d/.test(bytes.toString('latin1', 0, 8)) }],
+  ['.mp3', { contentType: 'audio/mpeg', verifyHeader: bytes => bytes.length >= 4 &&
+    (bytes.toString('latin1', 0, 3) === 'ID3' || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0 && (bytes[1] & 0x06) !== 0)) }],
+  ['.m4a', { contentType: 'audio/mp4', verifyHeader: hasFileTypeBox }],
+  ['.wav', { contentType: 'audio/wav', verifyHeader: bytes => ['RIFF', 'RF64'].includes(bytes.toString('latin1', 0, 4)) && bytes.toString('latin1', 8, 12) === 'WAVE' }],
+  ['.flac', { contentType: 'audio/flac', verifyHeader: bytes => bytes.toString('latin1', 0, 4) === 'fLaC' }],
+  ['.ogg', oggAudio], ['.oga', oggAudio], ['.opus', oggAudio],
+]);
 const ASSETS = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/index.html', ['index.html', 'text/html; charset=utf-8']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
 function send(res, status, body, kind = 'application/json; charset=utf-8', extra = {}) {
@@ -56,6 +111,49 @@ async function streamFile(res, file, contentType, downloadName) {
     ...(downloadName ? { 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(downloadName)}` }
       : { 'Content-Security-Policy': "sandbox; default-src 'none'; frame-ancestors 'none'" }),
   });
+  stream.on('error', () => res.destroy());
+  res.once('close', () => stream.destroy());
+  stream.pipe(res);
+}
+// Support the single byte ranges used by browser viewers. Reject malformed or
+// multipart ranges instead of reading several parts of a private NAS file.
+function previewRange(value, size) {
+  if (value === undefined) return undefined;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(value);
+  if (!size || !match || (!match[1] && !match[2])) return null;
+  if (!match[1]) {
+    const length = Number(match[2]);
+    return length > 0 ? { start: Math.max(0, size - length), end: size - 1 } : null;
+  }
+  const start = Number(match[1]);
+  const end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  return start < size && end >= start ? { start, end } : null;
+}
+async function streamPreview(req, res, folder, name) {
+  if (!validName(name) || (folder && !validFolderName(folder))) { error(res, 404, 'File not available.'); return; }
+  const type = PREVIEW_TYPES.get(path.extname(name).toLowerCase());
+  if (!type) { error(res, 415, 'This file type cannot be previewed. Download it instead.'); return; }
+  const head = req.method === 'HEAD';
+  const rangeHeader = head || req.headers['if-range'] ? undefined : req.headers.range;
+  const { stream, size, range } = await currentStorage().downloadStream(folder, name, {
+    head, verifyHeader: type.verifyHeader, selectRange: size => previewRange(rangeHeader, size),
+  });
+  if (range === null) {
+    send(res, 416, { error: 'Requested range is not available.' }, 'application/json; charset=utf-8', {
+      'Accept-Ranges': 'bytes', 'Content-Range': `bytes */${size}`,
+    });
+    return;
+  }
+  const filename = encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  res.writeHead(range ? 206 : 200, {
+    'Content-Type': type.contentType,
+    'Content-Disposition': `inline; filename*=UTF-8''${filename}`,
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    'Content-Length': range ? range.end - range.start + 1 : size,
+    'Accept-Ranges': 'bytes',
+    ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${size}` } : {}),
+  });
+  if (!stream) { res.end(); return; }
   stream.on('error', () => res.destroy());
   res.once('close', () => stream.destroy());
   stream.pipe(res);
@@ -442,7 +540,7 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       try { input = await readJsonBody(req, 16 * 1024); } catch { error(res, 400, 'Invalid storage settings.'); return; }
       json(res, 200, await storageRegistry.update(input)); return;
     }
-    const fileRoutes = new Set(['/api/files', '/api/images', '/api/image', '/api/download', '/api/download-zip', '/api/folders', '/api/folder-sizes', '/api/folder-delete', '/api/group', '/api/delete', '/api/trash/files/move', '/api/rename', '/share/file', '/share/image']);
+    const fileRoutes = new Set(['/api/files', '/api/images', '/api/image', '/api/preview', '/api/download', '/api/download-zip', '/api/folders', '/api/folder-sizes', '/api/folder-delete', '/api/group', '/api/delete', '/api/trash/files/move', '/api/rename', '/share/file', '/share/image']);
     const dispatch = async action => {
       if (!fileRoutes.has(pathname)) return action();
       const provider = url.searchParams.get('provider') ?? (pathname === '/api/files' && req.method === 'POST' ? storageRegistry.defaultProvider() : 'local');
@@ -655,6 +753,17 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       const identities = fileDb().identities(subfolder);
       const indexed = files.map(entry => ({ ...entry, id: identities.get(entry.name), provider: store.id }));
       json(res, 200, { folder: store.id === 'local' ? path.basename(rootFolder) || '/' : storageRegistry.metadata.provider(store.id).label, files: indexed, images: indexed.filter(file => file.image), folders }); return;
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/preview') {
+      try { await streamPreview(req, res, subfolder, name); }
+      catch (err) {
+        if (res.headersSent) res.destroy(err);
+        else {
+          const safe = storageError(err);
+          error(res, safe.status, safe.message);
+        }
+      }
+      return;
     }
     if (req.method === 'GET' && (pathname === '/api/download' || pathname === '/api/image')) {
       const file = await filePathFor(storageRoot(), subfolder, name);

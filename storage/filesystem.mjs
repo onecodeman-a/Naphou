@@ -209,13 +209,26 @@ export function filesystemProvider({ id, type, acquire, copy = false }) {
             return { name: saved, size: bytes };
           } finally { await handle.close().catch(() => {}); await unlink(temp).catch(() => {}); }
         },
-        async downloadStream(folder, name) {
+        async downloadStream(folder, name, { selectRange, verifyHeader, head = false } = {}) {
           const { file } = await regular(folder, name);
           const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
           try {
             const info = await handle.stat();
             if (!info.isFile()) throw new Error('invalid-folder');
-            return { stream: track(handle.createReadStream({ signal })), size: info.size };
+            if (verifyHeader) {
+              // Leave room for EBML fields or an Ogg page's segment table.
+              const header = Buffer.alloc(384);
+              const { bytesRead } = await handle.read(header, 0, header.length, 0);
+              if (!verifyHeader(header.subarray(0, bytesRead))) {
+                throw new StorageError('unsupported-preview', 'This file cannot be previewed. Download it instead.', 415);
+              }
+            }
+            const range = selectRange?.(info.size);
+            if (head || range === null) {
+              await handle.close();
+              return { size: info.size, range };
+            }
+            return { stream: track(handle.createReadStream({ signal, ...range })), size: info.size, range };
           } catch (error) { await handle.close(); throw error; }
         },
         async delete(folder, name) { await unlink((await regular(folder, name)).file); },

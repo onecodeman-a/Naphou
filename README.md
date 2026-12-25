@@ -125,7 +125,10 @@ Frontend source and unit tests are in `src/`; Node backend integration, security
 - Add one or more files by dragging them into the drop area or using **Browse files**. Uploads are saved to the root folder (or the currently open subfolder).
 - Duplicate filenames get numbered suffixes; existing files are not overwritten. The server accepts files up to 256 MB each.
 - Browse saved files in **List** or **Tile** view. The list is paginated at 20 files per page, and image thumbnails load lazily.
-- Open supported image previews by clicking their thumbnail. Use the previous/next buttons or left/right arrow keys to browse images; click outside the preview or use its close button to dismiss it. Non-images cannot be previewed.
+- Open supported image previews by clicking their thumbnail. Use the previous/next buttons or left/right arrow keys to browse images.
+- Click a saved video or audio file’s play or music icon to open the preview dialog without autoplay. Video previews accept MP4, WebM, and MKV, and audio previews accept MP3, M4A, WAV, FLAC, and Ogg Vorbis/Opus. Playback depends on both container and codec support in your browser; MKV support is especially limited. The server does not transcode media.
+- Click **DOCX** or **XLSX** for a read-only Office preview. DOCX shows document text and basic tables; XLSX shows visible sheets and stored cell values without evaluating formulas. Formatting, images, and charts are not reproduced. Office previews are limited to 24 MiB and large documents or sheets may be shortened.
+- Click **PDF** to open a saved document in a new tab using your browser’s PDF viewer. Previews require sign-in and work with local disk and mounted SMB. Use **Download** if your browser cannot preview or play the file.
 - Download an individual saved file, or select multiple files and choose **Download selected**.
 - Select one or more saved files and choose **Move to Trash**. This works on local disk and mounted SMB; the bytes stay on the original destination and public sharing is disabled. Deleting a whole folder still permanently deletes the folder and its contents.
 - Select saved files and choose **Move files** to move them into an existing or new subfolder. **Open folder** switches the current folder and lets you upload there.

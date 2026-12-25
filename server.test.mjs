@@ -114,6 +114,101 @@ test('Node backend supports the app API and serves the frontend', async t => {
   const download = await get('/api/download?name=note.txt');
   assert.equal(download.headers.get('content-disposition'), "attachment; filename*=UTF-8''note.txt");
   assert.equal(await download.text(), 'hello world');
+  await t.test('previews signed-in MP4 and PDF files with byte ranges, without changing downloads', async () => {
+    const video = Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.from('ftypisom1234test-payload')]);
+    const pdf = '%PDF-1.7\n% fixture';
+    for (const [name, data] of [['movie.mp4', video], ['sample.pdf', pdf], ['fake.pdf', '<html>fixture</html>']]) {
+      assert.equal((await upload(name, data)).status, 201);
+    }
+    const videoPath = '/api/preview?name=movie.mp4';
+    assert.equal((await fetch(base + videoPath)).status, 401);
+    const partial = await get(videoPath, { headers: { Range: 'bytes=4-7' } });
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers.get('Content-Type'), 'video/mp4');
+    assert.equal(partial.headers.get('Content-Range'), `bytes 4-7/${video.length}`);
+    assert.equal(partial.headers.get('Accept-Ranges'), 'bytes');
+    assert.equal(partial.headers.get('Cache-Control'), 'no-store');
+    assert.equal(await partial.text(), 'ftyp');
+    const tail = await get(videoPath, { headers: { Range: 'bytes=-7' } });
+    assert.equal(tail.status, 206);
+    assert.equal(await tail.text(), 'payload');
+    const openEnded = await get(videoPath, { headers: { Range: 'bytes=8-' } });
+    assert.equal(openEnded.status, 206);
+    assert.deepEqual(Buffer.from(await openEnded.arrayBuffer()), video.subarray(8));
+    for (const range of ['bytes=1000-', 'bytes=0-1,4-5', 'bytes=-0']) {
+      const invalid = await get(videoPath, { headers: { Range: range } });
+      assert.equal(invalid.status, 416);
+      assert.equal(invalid.headers.get('Content-Range'), `bytes */${video.length}`);
+    }
+    const head = await get(videoPath, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('Content-Length'), String(video.length));
+    assert.equal(await head.text(), '');
+    const document = await get('/api/preview?name=sample.pdf');
+    assert.equal(document.headers.get('Content-Type'), 'application/pdf');
+    assert.match(document.headers.get('Content-Disposition'), /^inline;/);
+    assert.equal(await document.text(), pdf);
+    assert.equal((await get('/api/preview?name=fake.pdf')).status, 415);
+    assert.equal((await get('/api/preview?name=note.txt')).status, 415);
+    assert.match((await get('/api/download?name=sample.pdf')).headers.get('Content-Disposition'), /^attachment;/);
+    await postJson('/api/trash/files/move', { folder: '', names: ['movie.mp4', 'sample.pdf', 'fake.pdf'] });
+    for (const { key } of await (await get('/api/trash')).json()) {
+      assert.equal((await postJson('/api/trash/files', { key, action: 'purge' })).status, 200);
+    }
+  });
+  await t.test('serves WebM and Matroska previews with container checks and byte ranges', async () => {
+    const fixture = docType => {
+      const fields = Buffer.concat([Buffer.from([0x42, 0x86, 0x81, 1, 0x42, 0x82, 0x80 | docType.length]), Buffer.from(docType)]);
+      return Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x80 | fields.length]), fields]);
+    };
+    for (const [name, type, docType] of [['clip.webm', 'video/webm', 'webm'], ['clip.mkv', 'video/x-matroska', 'matroska']]) {
+      const bytes = fixture(docType);
+      assert.equal((await upload(name, bytes)).status, 201);
+      const route = `/api/preview?name=${name}`;
+      assert.equal((await fetch(base + route)).status, 401);
+      const response = await get(route, { headers: { Range: 'bytes=0-3' } });
+      assert.equal(response.status, 206);
+      assert.equal(response.headers.get('Content-Type'), type);
+      assert.equal(response.headers.get('Content-Range'), `bytes 0-3/${bytes.length}`);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes.subarray(0, 4));
+    }
+    assert.equal((await upload('wrong.webm', fixture('matroska'))).status, 201);
+    assert.equal((await get('/api/preview?name=wrong.webm')).status, 415);
+    assert.equal((await upload('cut.mkv', fixture('matroska').subarray(0, 9))).status, 201);
+    assert.equal((await get('/api/preview?name=cut.mkv')).status, 415);
+    await postJson('/api/trash/files/move', { folder: '', names: ['clip.webm', 'clip.mkv', 'wrong.webm', 'cut.mkv'] });
+    for (const { key } of await (await get('/api/trash')).json()) {
+      assert.equal((await postJson('/api/trash/files', { key, action: 'purge' })).status, 200);
+    }
+  });
+  await t.test('streams private audio previews with verified MIME types and seeking', async () => {
+    // Container signatures only; no playable audio is needed to test HTTP streaming.
+    const oggHeader = Buffer.alloc(28);
+    oggHeader.write('OggS'); oggHeader[26] = 1; oggHeader[27] = 8;
+    const fixtures = [
+      ['track.mp3', 'audio/mpeg', Buffer.from('ID3\x03\0\0\0\0\0\0')],
+      ['track.m4a', 'audio/mp4', Buffer.from('\0\0\0\x10ftypM4A \0\0\0\0')],
+      ['track.wav', 'audio/wav', Buffer.from('RIFF\0\0\0\0WAVE')],
+      ['track.flac', 'audio/flac', Buffer.from('fLaC')],
+      ['track.opus', 'audio/ogg', Buffer.concat([oggHeader, Buffer.from('OpusHead')])],
+    ];
+    for (const [name, type, bytes] of fixtures) {
+      assert.equal((await upload(name, bytes)).status, 201);
+      const route = `/api/preview?name=${name}`;
+      assert.equal((await fetch(base + route)).status, 401);
+      const response = await get(route, { headers: { Range: 'bytes=0-3' } });
+      assert.equal(response.status, 206);
+      assert.equal(response.headers.get('Content-Type'), type);
+      assert.equal(response.headers.get('Content-Range'), `bytes 0-3/${bytes.length}`);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes.subarray(0, 4));
+    }
+    assert.equal((await upload('fake.ogg', Buffer.concat([oggHeader, Buffer.from('\x80theora', 'latin1')]))).status, 201);
+    assert.equal((await get('/api/preview?name=fake.ogg')).status, 415);
+    await postJson('/api/trash/files/move', { folder: '', names: [...fixtures.map(([name]) => name), 'fake.ogg'] });
+    for (const { key } of await (await get('/api/trash')).json()) {
+      assert.equal((await postJson('/api/trash/files', { key, action: 'purge' })).status, 200);
+    }
+  });
   const imageShareKey = '/share/image?name=pixel.png';
   assert.deepEqual(await (await get(`/api/share?key=${encodeURIComponent(imageShareKey)}`)).json(), { key: imageShareKey, enabled: false });
   assert.equal((await fetch(base + imageShareKey, { redirect: 'manual' })).status, 302);

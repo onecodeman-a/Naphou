@@ -8,6 +8,8 @@
     <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="files" viewBox="0 0 24 24"><path d="M8 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3m4-17h5l4 4v12a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM17 3v5h4"/></symbol>
     <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4m-9 5h6m-6 4h6"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+    <symbol id="music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13M9 9l11-2"/><ellipse cx="6" cy="18" rx="3" ry="2"/><ellipse cx="17" cy="16" rx="3" ry="2"/></symbol>
     <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
     <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
@@ -314,8 +316,19 @@
                 [attr.aria-label]="'Select ' + (entry.savedName ?? entry.file.name)" [checked]="selected().has(entry)"
                 (change)="select(entry, selectedFile.checked)">
             }
-            <span class="tile file-icon" [hidden]="entry.imageState === 'ready'"><svg><use href="#file"/></svg></span>
-            @if (entry.previewUrl) {
+            @let media = mediaPreviewKind(entry);
+            @let office = officePreviewKind(entry);
+            <span class="tile file-icon" [hidden]="entry.imageState === 'ready' || !!media || !!office"><svg><use href="#file"/></svg></span>
+            @if (office) {
+              <button type="button" class="thumbnail media-thumbnail" [attr.aria-label]="'Preview ' + (entry.savedName ?? entry.file.name)"
+                title="Open read-only preview" (click)="openOfficePreview(entry, dialog)">{{ office.toUpperCase() }}</button>
+            } @else if (media === 'pdf') {
+              <a class="thumbnail media-thumbnail" [href]="mediaPreviewUrl(entry)" target="_blank" rel="noopener noreferrer"
+                [attr.aria-label]="'Preview ' + (entry.savedName ?? entry.file.name) + ' (opens in a new tab)'" title="Open PDF preview">PDF</a>
+            } @else if (media === 'video' || media === 'audio') {
+              <button type="button" class="thumbnail media-thumbnail" [attr.aria-label]="'Preview ' + (entry.savedName ?? entry.file.name)"
+                [title]="'Open ' + media + ' preview'" (click)="openMediaPreview(entry, dialog)"><svg><use [attr.href]="media === 'audio' ? '#music' : '#play'"/></svg></button>
+            } @else if (entry.previewUrl) {
               <button type="button" class="thumbnail" [hidden]="entry.imageState === 'error'"
                 [attr.aria-label]="'Preview ' + (entry.savedName ?? entry.file.name)" (click)="openPreview(entry, dialog)">
                 <img [src]="entry.previewUrl" alt="" loading="lazy" (load)="imageStatus(entry, 'ready')" (error)="imageStatus(entry, 'error')">
@@ -391,10 +404,27 @@
       <h2 id="preview-title">{{ activePreview()?.title }}</h2>
       <form method="dialog"><button class="icon-button" aria-label="Close preview" autofocus><svg><use href="#close"/></svg></button></form>
     </div>
-    <div class="preview-body">
-      <button class="preview-nav" type="button" aria-label="Previous image" [disabled]="!canNavigatePreview(-1)" (click)="changePreview(-1)">‹</button>
-      <img id="preview-image" [attr.src]="activePreview()?.url ?? null" [alt]="activePreview()?.title ?? ''">
-      <button class="preview-nav" type="button" aria-label="Next image" [disabled]="!canNavigatePreview(1)" (click)="changePreview(1)">›</button>
-    </div>
+    @if (activePreview(); as preview) {
+      @if (preview.kind === 'office') {
+        <app-office-preview [filename]="preview.title" [url]="preview.url" [kind]="preview.format" />
+      } @else if (preview.kind !== 'image') {
+        <div class="preview-body playback-preview" [class.video-preview]="preview.kind === 'video'" [class.audio-preview]="preview.kind === 'audio'">
+          @if (mediaPreviewFailed()) {
+            <p role="status">This {{ preview.kind }} couldn’t be played in your browser.</p>
+          } @else if (preview.kind === 'audio') {
+            <audio [src]="preview.url" [attr.aria-label]="preview.title" controls preload="metadata" (error)="mediaPreviewFailed.set(true)"></audio>
+          } @else {
+            <video [src]="preview.url" [attr.aria-label]="preview.title" controls playsinline preload="metadata" (error)="mediaPreviewFailed.set(true)"></video>
+          }
+          <a class="button download-one" [href]="preview.downloadUrl" [attr.download]="preview.title">Download {{ preview.kind }}</a>
+        </div>
+      } @else {
+        <div class="preview-body">
+          <button class="preview-nav" type="button" aria-label="Previous image" [disabled]="!canNavigatePreview(-1)" (click)="changePreview(-1)">‹</button>
+          <img id="preview-image" [src]="preview.url" [alt]="preview.title">
+          <button class="preview-nav" type="button" aria-label="Next image" [disabled]="!canNavigatePreview(1)" (click)="changePreview(1)">›</button>
+        </div>
+      }
+    }
   </dialog>
   }
