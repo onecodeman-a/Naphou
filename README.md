@@ -127,7 +127,7 @@ Frontend source and unit tests are in `src/`; Node backend integration, security
 - Browse saved files in **List** or **Tile** view. The list is paginated at 20 files per page, and image thumbnails load lazily.
 - Open supported image previews by clicking their thumbnail. Use the previous/next buttons or left/right arrow keys to browse images; click outside the preview or use its close button to dismiss it. Non-images cannot be previewed.
 - Download an individual saved file, or select multiple files and choose **Download selected**.
-- Select saved files and choose **Delete selected** to permanently remove them from the server after confirmation. This cannot be undone.
+- Select one or more saved files and choose **Move to Trash**. This works on local disk and mounted SMB; the bytes stay on the original destination and public sharing is disabled. Deleting a whole folder still permanently deletes the folder and its contents.
 - Select saved files and choose **Move files** to move them into an existing or new subfolder. **Open folder** switches the current folder and lets you upload there.
 - Use the gear button by the file view controls to open a modal showing the server's nested folder structure and storage paths. The modal shows where uploads and the SQLite database are kept. File name/size/type metadata is indexed in SQLite when folders are listed and updated on upload, move, and delete.
 - The selected tab, open folder, and list/tile view are saved in the server's SQLite database and restored after refresh or server restart. Because the state is stored on the server, it is shared by everyone who signs in.
@@ -138,9 +138,15 @@ Frontend source and unit tests are in `src/`; Node backend integration, security
 - A link keeps the original link behavior: it opens in a new tab, and **Edit** lets you change its title or URL in a modal.
 - A text note shows only its first 120 characters followed by `...` in the list. Click it to open a modal for editing the full Markdown text.
 - Choose **Copy** beside a text note to copy its full stored text, including Markdown and line breaks, in one click. It copies neither the truncated preview nor a share link, and does not change the note or its sharing settings. The button briefly shows **Copied** on success. An HTTP-LAN selection fallback is attempted when the browser Clipboard API is unavailable/denied; a failed copy shows a manual-copy instruction rather than a false success.
-- Choose **Delete** for one entry or select multiple and use **Delete selected**. Deletions require confirmation and cannot be undone.
+- Choose **Delete** for one entry or select multiple and use **Delete selected** to move notes and links to Trash after confirmation.
 - Notes and links are stored in the SQLite database inside the configured upload folder (by default, `saved-files/.dropfiles-data.sqlite`). They are shared by all subfolders and browser sessions.
 - Use the **share icon** on a saved file or note to open the sharing popup. Sharing is off by default. Enabling it shows a link and a **Copy link** button with a warning that anyone with the link can view or download the item without signing in. You can disable the shared link again from the same popup. When sharing is disabled, opening the link requires sign-in and visitors who are not signed in are redirected to the sign-in screen.
+
+### Trash tab
+
+- **Restore** returns a file to its original destination and folder without overwriting anything. If the folder is missing, recreate it first. If the name is taken, move or rename the conflicting item first. Restoring does not re-enable public sharing.
+- **Delete permanently** removes the item after confirmation. There is no automatic expiry. Trashed files use space on their original destination until permanently deleted. If the SMB destination is offline, reconnect it and retry.
+- An entry marked **Needs operator review** was interrupted. Do not manually delete the hidden `.dropfiles-trash` directory: check the associated storage operation and verify the original and trashed copies before taking recovery action.
 
 ## Access and privacy
 

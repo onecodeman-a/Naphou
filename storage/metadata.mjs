@@ -37,6 +37,14 @@ export function openStorageMetadata(file, appDb) {
         for (const row of sql.prepare('SELECT * FROM files').all()) insert.run(randomUUID(), 'local', row.folder, row.name, row.size, row.image, row.created_at, row.updated_at);
         sql.prepare('INSERT INTO schema_migrations VALUES(1,?)').run(timestamp);
       }
+      if (!sql.prepare('SELECT version FROM schema_migrations WHERE version=2').get()) {
+        sql.exec(`CREATE TABLE IF NOT EXISTS storage_trash (
+          id TEXT PRIMARY KEY, provider_id TEXT NOT NULL REFERENCES storage_providers(id),
+          folder TEXT NOT NULL, name TEXT NOT NULL, deleted_at TEXT NOT NULL,
+          state TEXT NOT NULL CHECK(state IN ('pending','ready'))
+        )`);
+        sql.prepare('INSERT INTO schema_migrations VALUES(2,?)').run(timestamp);
+      }
       // Never auto-repair or erase interrupted transfers. They require operator inspection.
       sql.prepare("UPDATE storage_operations SET state='needs-review',updated_at=? WHERE state='pending'").run(timestamp);
     });
@@ -85,6 +93,29 @@ export function openStorageMetadata(file, appDb) {
       sql.prepare('UPDATE storage_operations SET state=?,updated_at=? WHERE id=?').run(state, now(), id);
     },
     needsReview() { return Number(sql.prepare("SELECT COUNT(*) AS count FROM storage_operations WHERE state='needs-review'").get().count); },
+    listFileTrash() {
+      return sql.prepare(`SELECT 'file' AS kind, 'file:' || t.id AS key, t.name AS label, t.folder,
+        t.deleted_at AS deletedAt, p.label AS destination, t.provider_id AS provider, t.state
+        FROM storage_trash t JOIN storage_providers p ON p.id=t.provider_id ORDER BY t.deleted_at DESC`).all();
+    },
+    fileTrash(id) { return sql.prepare('SELECT * FROM storage_trash WHERE id=?').get(id); },
+    stageFileTrash(id, providerId, folder, name) {
+      sql.prepare("INSERT INTO storage_trash VALUES(?,?,?,?,?,'pending')").run(id, providerId, folder, name, now());
+    },
+    finishFileTrash(id, providerId, folder, name) {
+      transaction(() => {
+        remove(providerId, folder, name);
+        sql.prepare("UPDATE storage_trash SET state='ready' WHERE id=?").run(id);
+      });
+    },
+    setFileTrashState(id, state) { sql.prepare('UPDATE storage_trash SET state=? WHERE id=?').run(state, id); },
+    forgetFileTrash(id) { sql.prepare('DELETE FROM storage_trash WHERE id=?').run(id); },
+    finishFileRestore(entry, size, image) {
+      transaction(() => {
+        record(entry.provider_id, entry.folder, entry.name, size, image);
+        this.forgetFileTrash(entry.id);
+      });
+    },
     forProvider(id) {
       return {
         recordFile: (folder, name, size, image) => transaction(() => record(id, folder, name, size, image)),

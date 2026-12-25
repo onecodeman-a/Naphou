@@ -68,7 +68,7 @@ describe('DropfilesApi', () => {
     http.expectOne('/api/files?name=same.txt&provider=nas').flush({ name: 'same.txt', provider: 'nas', id: 'stable-id' });
     expect(await upload).toMatchObject({ provider: 'nas', id: 'stable-id' });
     const deletion = api.deleteFiles('', ['same.txt']);
-    http.expectOne({ method: 'POST', url: '/api/delete?provider=nas' }).flush({ moved: ['same.txt'], failed: [] });
+    http.expectOne({ method: 'POST', url: '/api/trash/files/move?provider=nas' }).flush({ moved: ['same.txt'], failed: [] });
     await deletion;
     api.provider = 'local';
     expect(api.downloadUrl('same.txt', 'Trips', 'nas')).toBe('/api/download?name=same.txt&folder=Trips&provider=nas');

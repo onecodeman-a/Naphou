@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { open, lstat, readdir, mkdir, unlink, link } from 'node:fs/promises';
+import { open, lstat, readdir, mkdir, unlink, link, rename, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
@@ -11,6 +11,7 @@ export function validName(name) {
     Buffer.byteLength(name, 'utf8') <= 255 && !/[\/\\\x00-\x1f\x7f-\x9f\uD800-\uDFFF]/u.test(name);
 }
 export function validFolderName(name) { return typeof name === 'string' && name.split('/').every(validName); }
+export const validTrashId = id => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
 export async function folderPath(root, name = '', create = false, { exactCase = false } = {}) {
   if (name && !validFolderName(name)) throw new Error('invalid-folder');
   let target = root;
@@ -152,6 +153,30 @@ export function filesystemProvider({ id, type, acquire, copy = false }) {
         if (!info.isFile() || info.isSymbolicLink()) throw new Error('invalid-folder');
         return { file, info };
       };
+      const trashDirectory = async (trashId, create = false) => {
+        if (!validTrashId(trashId)) throw new StorageError('invalid-trash', 'Invalid file trash entry.', 400);
+        const base = path.join(root, '.dropfiles-trash');
+        if (create) {
+          try { await mkdir(base, { mode: 0o700 }); }
+          catch (err) { if (err.code !== 'EEXIST') throw err; }
+        }
+        const dir = path.join(base, trashId);
+        const check = async directory => {
+          const info = await lstat(directory);
+          if (!info.isDirectory() || info.isSymbolicLink()) throw new StorageError('invalid-trash', 'The storage trash path is not a directory. Operator inspection is required.', 409);
+        };
+        await check(base);
+        if (create) await mkdir(dir, { mode: 0o700 });
+        await check(dir);
+        return dir;
+      };
+      const trashedFile = async trashId => {
+        const dir = await trashDirectory(trashId);
+        const file = path.join(dir, 'data');
+        const info = await lstat(file);
+        if (!info.isFile() || info.isSymbolicLink()) throw new StorageError('invalid-trash', 'The trashed file is not a regular file. Operator inspection is required.', 409);
+        return { dir, file, info };
+      };
       const scoped = {
         id, type, root, copy, signal, readOnly: Boolean(lease.readOnly), capabilities: this.capabilities,
         publish: (source, directory, name) => uniquePublish(source, directory, name, { copy, signal }),
@@ -194,6 +219,44 @@ export function filesystemProvider({ id, type, acquire, copy = false }) {
           } catch (error) { await handle.close(); throw error; }
         },
         async delete(folder, name) { await unlink((await regular(folder, name)).file); },
+        async trashFile(folder, name, trashId, beforeMove) {
+          const { file } = await regular(folder, name);
+          const dir = await trashDirectory(trashId, true);
+          try {
+            beforeMove();
+            // This directory was exclusively created for this entry, on this same provider.
+            await rename(file, path.join(dir, 'data'));
+          } catch (err) { await rmdir(dir).catch(() => {}); throw err; }
+        },
+        async restoreFile(trashId, folder, name) {
+          const { dir, file, info } = await trashedFile(trashId);
+          let destination;
+          try { destination = await filePath(folder, name); }
+          catch (err) {
+            if (err.code !== 'ENOENT' && err.message !== 'invalid-folder') throw err;
+            throw new StorageError('restore-folder', 'The original folder is unavailable. Recreate it before restoring this file.', 409);
+          }
+          if (copy && (await pendingNames(path.dirname(destination))).size) throw pendingFailure();
+          try {
+            if (copy) await exclusiveCopy(file, destination, signal);
+            else await link(file, destination);
+          } catch (err) {
+            if (err.code !== 'EEXIST') throw err;
+            throw new StorageError('restore-conflict', 'A file or folder already has this name. Move or rename it before restoring.', 409);
+          }
+          try { await unlink(file); }
+          catch {
+            // Never roll back by deleting a visible destination after it has been published.
+            throw new StorageError('restore-cleanup', 'The file was published but trash cleanup could not be confirmed. Operator inspection is required.', 500);
+          }
+          await rmdir(dir).catch(() => {});
+          return info;
+        },
+        async purgeFile(trashId) {
+          const { dir, file } = await trashedFile(trashId);
+          await unlink(file);
+          await rmdir(dir).catch(() => {});
+        },
         async rename(folder, name, newName) {
           const { file } = await regular(folder, name);
           const destination = await filePath(folder, newName);

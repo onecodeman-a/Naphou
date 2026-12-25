@@ -1,7 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DropfilesComponent } from './dropfiles';
-import { DropfilesApi } from './dropfiles-api';
+import { DropfilesApi, TrashItem } from './dropfiles-api';
 import { AuthApi } from './auth-api';
 
 const image = { name: 'beach photo.png', size: 256 };
@@ -10,10 +10,13 @@ const notes = new File(['notes'], 'notes.txt', { type: 'text/plain' });
 
 let fixture: ComponentFixture<DropfilesComponent>;
 let app: DropfilesComponent;
+const trashApi = { trash: vi.fn<DropfilesApi['trash']>(), fileTrashAction: vi.fn<DropfilesApi['fileTrashAction']>() };
 let api: { images: ReturnType<typeof vi.fn<DropfilesApi['images']>>; folderTree: ReturnType<typeof vi.fn<DropfilesApi['folderTree']>>; folderSizes: ReturnType<typeof vi.fn<DropfilesApi['folderSizes']>>; settings: ReturnType<typeof vi.fn<DropfilesApi['settings']>>; state: ReturnType<typeof vi.fn<DropfilesApi['state']>>; shareState: ReturnType<typeof vi.fn<DropfilesApi['shareState']>>; setShare: ReturnType<typeof vi.fn<DropfilesApi['setShare']>>; saveState: ReturnType<typeof vi.fn<DropfilesApi['saveState']>>; links: ReturnType<typeof vi.fn<DropfilesApi['links']>>; saveLink: ReturnType<typeof vi.fn<DropfilesApi['saveLink']>>; updateLink: ReturnType<typeof vi.fn<DropfilesApi['updateLink']>>; deleteLinks: ReturnType<typeof vi.fn<DropfilesApi['deleteLinks']>>; upload: ReturnType<typeof vi.fn<DropfilesApi['upload']>>; group: ReturnType<typeof vi.fn<DropfilesApi['group']>>; deleteFiles: ReturnType<typeof vi.fn<DropfilesApi['deleteFiles']>>; downloadUrl: DropfilesApi['downloadUrl']; downloadZip: ReturnType<typeof vi.fn<DropfilesApi['downloadZip']>> };
 const element = <T extends HTMLElement>(selector: string) => fixture.nativeElement.querySelector(selector) as T;
 
 beforeEach(() => {
+  trashApi.trash.mockReset().mockResolvedValue([]);
+  trashApi.fileTrashAction.mockReset().mockImplementation(async key => ({ changed: [key] }));
   api = {
     images: vi.fn<DropfilesApi['images']>().mockResolvedValue({ folder: 'saved-files', images: [] }),
     folderTree: vi.fn<DropfilesApi['folderTree']>().mockResolvedValue([]),
@@ -38,7 +41,7 @@ beforeEach(() => {
     revokeObjectURL: vi.fn(),
   }));
   TestBed.configureTestingModule({ imports: [DropfilesComponent], providers: [
-    { provide: DropfilesApi, useValue: api },
+    { provide: DropfilesApi, useValue: Object.assign(api, trashApi) },
     { provide: AuthApi, useValue: { status: vi.fn().mockResolvedValue({ authenticated: true, mustChangePassword: false }), login: vi.fn(), changePassword: vi.fn(), logout: vi.fn() } },
   ] });
   fixture = TestBed.createComponent(DropfilesComponent);
@@ -251,6 +254,31 @@ describe('Dropfiles', () => {
     expect(element<HTMLElement>('#folder-tree').hidden).toBe(true);
     click('.folder-sidebar-toggle');
     expect(element<HTMLElement>('#folder-tree').hidden).toBe(false);
+  });
+
+  it('moves selected files to Trash and retains entries when a NAS action fails', async () => {
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [image] });
+    const item: TrashItem = { kind: 'file', key: 'file:fixture', label: image.name, deletedAt: '2026-01-01', destination: 'Test NAS', provider: 'nas', folder: 'photos', state: 'ready' };
+    await openPage();
+    trashApi.trash.mockResolvedValue([item]);
+    app.selectAll(true);
+    await app.deleteSelected();
+    expect(api.deleteFiles).toHaveBeenCalledWith('', [image.name]);
+    expect(app.entries()).toEqual([]);
+    expect(app.trash()).toEqual([item]);
+    app.setTab('trash');
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(element('.trash-items').textContent).toContain('Test NAS · photos');
+    trashApi.fileTrashAction.mockRejectedValueOnce(new Error('NAS unavailable'));
+    await app.restoreTrash(item);
+    expect(app.trash()).toEqual([item]);
+    expect(app.notice().text).toBe('NAS unavailable');
+    await app.restoreTrash(item);
+    expect(trashApi.fileTrashAction).toHaveBeenLastCalledWith(item.key, 'restore');
+    expect(app.trash()).toEqual([]);
+    expect(api.images).toHaveBeenCalledTimes(1);
   });
 
   it('opens the ancestors of a restored nested folder', async () => {

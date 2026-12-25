@@ -131,7 +131,25 @@
     }
     <section class="destination" aria-labelledby="trash-title" [hidden]="activeTab() !== 'trash'">
       <span class="tile"><svg><use href="#trash"/></svg></span><div class="destination-copy"><h2 id="trash-title">Trash</h2>
-        @if (trash().length) { <ul class="saved-links">@for (item of trash(); track item.key) { <li><span>{{ item.label }}</span><small>Deleted {{ item.deletedAt }}</small><button class="button link-action" type="button" (click)="restoreTrash(item.key)">Restore</button><button class="button danger link-action" type="button" (click)="purgeTrash(item.key)">Delete permanently</button></li> }</ul> }
+        @if (trash().length) {
+          <ul class="saved-links trash-items">
+            @for (item of trash(); track item.key) {
+              <li>
+                <div class="trash-item-copy"><strong>{{ item.label }}</strong>
+                  @if (item.kind === 'file') { <small>{{ item.destination }} · {{ item.folder || 'Root' }}</small> }
+                  <small>Deleted {{ item.deletedAt }}</small>
+                </div>
+                @if (item.kind === 'file' && item.state === 'pending') { <span>Needs operator review</span> }
+                @else {
+                  <div class="trash-item-actions">
+                    <button class="button link-action" type="button" [disabled]="busy()" (click)="restoreTrash(item)">Restore</button>
+                    <button class="button danger link-action" type="button" [disabled]="busy()" (click)="purgeTrash(item)">Delete permanently</button>
+                  </div>
+                }
+              </li>
+            }
+          </ul>
+        }
         @else { <p>Trash is empty.</p> }
       </div>
     </section>
@@ -265,7 +283,7 @@
             (change)="selectAll(all.checked)"> Select all saved files</label>
           @if (selected().size) {
             <button class="button" type="button" [disabled]="busy() || loading()" (click)="downloadSelected()">Download selected</button>
-            <button class="button danger" type="button" [disabled]="busy() || loading()" (click)="deleteSelected()">Delete selected</button>
+            <button class="button danger" type="button" [disabled]="busy() || loading()" (click)="deleteSelected()">Move to Trash</button>
             <form class="move-form" (submit)="$event.preventDefault(); submitMove(moveTo.value, newName.value)">
               <label>Move {{ selected().size }} selected
                 <select #moveTo (change)="moveTarget.set(moveTo.value)" [disabled]="busy() || loading()">

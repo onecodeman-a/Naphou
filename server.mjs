@@ -7,12 +7,13 @@ import { AuthService } from './auth-service.mjs';
 import { openDatabase, databasePath } from './database.mjs';
 import { fileURLToPath } from 'node:url';
 import { crc32 } from 'node:zlib';
+import { randomUUID } from 'node:crypto';
 import { verifyPassword } from './auth.mjs';
 import { securityConfig, requestIsHttps, validMutation, securityHeaders } from './security.mjs';
 import { createRegistry, storageConfiguration, currentStorage, validProviderId } from './storage/registry.mjs';
 import { assertLocalMetadata } from './plugins/smb/index.mjs';
 import { StorageError, storageError } from './storage/errors.mjs';
-import { validName, validFolderName, folderPath } from './storage/filesystem.mjs';
+import { validName, validFolderName, folderPath, validTrashId } from './storage/filesystem.mjs';
 
 const storageRoot = () => currentStorage()?.root ?? rootFolder;
 const fileDb = () => storageRegistry.metadata.forProvider(currentStorage()?.id ?? 'local');
@@ -389,6 +390,7 @@ if (security.requireHttps && verifyPassword('naphou', db.ensureAuthRecord())) {
 }
 try { await access(path.join(BROWSER, 'index.html')); } catch { console.error('Angular build is missing. Run npm run build first.'); process.exit(1); }
 const allowedHosts = new Set();
+const busyTrashEntries = new Set();
 const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_000, requestTimeout: 300_000, keepAliveTimeout: 5_000 }, async (req, res) => {
   const https = requestIsHttps(req, security);
   securityHeaders(res, https);
@@ -440,7 +442,7 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       try { input = await readJsonBody(req, 16 * 1024); } catch { error(res, 400, 'Invalid storage settings.'); return; }
       json(res, 200, await storageRegistry.update(input)); return;
     }
-    const fileRoutes = new Set(['/api/files', '/api/images', '/api/image', '/api/download', '/api/download-zip', '/api/folders', '/api/folder-sizes', '/api/folder-delete', '/api/group', '/api/delete', '/api/rename', '/share/file', '/share/image']);
+    const fileRoutes = new Set(['/api/files', '/api/images', '/api/image', '/api/download', '/api/download-zip', '/api/folders', '/api/folder-sizes', '/api/folder-delete', '/api/group', '/api/delete', '/api/trash/files/move', '/api/rename', '/share/file', '/share/image']);
     const dispatch = async action => {
       if (!fileRoutes.has(pathname)) return action();
       const provider = url.searchParams.get('provider') ?? (pathname === '/api/files' && req.method === 'POST' ? storageRegistry.defaultProvider() : 'local');
@@ -503,7 +505,51 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       send(res, 200, data, contentType);
       return;
     }
-    if (req.method === 'GET' && pathname === '/api/trash') { json(res, 200, db.listTrash()); return; }
+    if (req.method === 'GET' && pathname === '/api/trash') { json(res, 200, [...storageRegistry.metadata.listFileTrash(), ...db.listTrash()]); return; }
+    if (req.method === 'POST' && pathname === '/api/trash/files') {
+      if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'A file action header is required.'); return; }
+      let input;
+      try { input = await readJsonBody(req, 4096); } catch { error(res, 400, 'Invalid file trash request.'); return; }
+      const { key, action } = input ?? {};
+      const id = typeof key === 'string' && key.startsWith('file:') ? key.slice(5) : '';
+      if (!validTrashId(id) || !['restore', 'purge'].includes(action)) { error(res, 400, 'Choose a valid file trash action.'); return; }
+      const metadata = storageRegistry.metadata;
+      const entry = metadata.fileTrash(id);
+      if (!entry) { error(res, 404, 'That file is no longer in Trash.'); return; }
+      if (entry.state !== 'ready') { error(res, 409, 'This trash entry needs operator inspection.'); return; }
+      if (busyTrashEntries.has(id)) { error(res, 409, 'Another action on this file is in progress.'); return; }
+      busyTrashEntries.add(id);
+      const controller = new AbortController();
+      res.once('close', () => { if (!res.writableFinished) controller.abort(); });
+      try {
+        await storageRegistry.withProvider(entry.provider_id, async store => {
+          const operation = metadata.beginOperation(entry.provider_id, `trash-${action}`, { id, folder: entry.folder, name: entry.name });
+          metadata.setFileTrashState(id, 'pending');
+          let bytesChanged = false;
+          try {
+            if (action === 'restore') {
+              const info = await store.restoreFile(id, entry.folder, entry.name);
+              bytesChanged = true;
+              metadata.finishFileRestore(entry, info.size, IMAGE_TYPES.has(path.extname(entry.name).toLowerCase()));
+            } else {
+              await store.purgeFile(id);
+              bytesChanged = true;
+              metadata.forgetFileTrash(id);
+            }
+            metadata.finishOperation(operation, 'complete');
+          } catch (err) {
+            if (!bytesChanged && err.code !== 'restore-cleanup') metadata.setFileTrashState(id, 'ready');
+            metadata.finishOperation(operation, ['restore-conflict', 'restore-folder'].includes(err.code) ? 'failed' : 'needs-review');
+            throw err;
+          }
+        }, { write: true, signal: controller.signal });
+        json(res, 200, { changed: [key] });
+      } catch (err) {
+        const safe = storageError(err);
+        error(res, safe.status, safe.message);
+      } finally { busyTrashEntries.delete(id); }
+      return;
+    }
     if (req.method === 'GET' && (pathname === '/api/links' || pathname === '/api/notes')) {
       json(res, 200, allNotes(db)); return;
     }
@@ -615,7 +661,7 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       if (!file || (pathname === '/api/image' && !IMAGE_TYPES.has(path.extname(name).toLowerCase())) || !(await checkRegularNoLink(file))) { send(res, 404, 'Not found', 'text/plain'); return; }
       await streamFile(res, file, pathname === '/api/image' ? IMAGE_TYPES.get(path.extname(name).toLowerCase()) : 'application/octet-stream', pathname === '/api/download' ? name : undefined); return;
     }
-    if (req.method !== 'POST' || !['/api/files', '/api/group', '/api/delete', '/api/rename', '/api/links', '/api/notes', '/api/download-zip', '/api/share'].includes(pathname)) { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
+    if (req.method !== 'POST' || !['/api/files', '/api/group', '/api/delete', '/api/trash/files/move', '/api/rename', '/api/links', '/api/notes', '/api/download-zip', '/api/share'].includes(pathname)) { send(res, 404, 'Not found', 'text/plain; charset=utf-8'); return; }
     if (req.headers['x-dropfiles-upload'] !== '1') { error(res, 403, 'Open Dropfiles on this server to upload.'); return; }
     if (pathname === '/api/download-zip') {
       let data;
@@ -683,15 +729,27 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       } catch (err) { storageFailure(res, err, err.code === 'EEXIST' ? 409 : 404, err.code === 'EEXIST' ? 'A file with that name already exists.' : 'Could not rename the file.'); }
       return;
     }
-    if (pathname === '/api/delete') {
+    if (pathname === '/api/delete' || pathname === '/api/trash/files/move') {
       const { folder: relative, names } = data;
       if (typeof relative !== 'string' || (relative && !validFolderName(relative)) || !Array.isArray(names) || !names.length || names.some(n => !validName(n))) { error(res, 400, 'Choose valid files to delete.'); return; }
       try {
         await folderPath(storageRoot(), relative);
         const deleted = [], failed = [];
+        const store = currentStorage(), metadata = storageRegistry.metadata;
         for (const fileName of new Set(names)) {
-          try { await currentStorage().delete(relative, fileName); disableFileShares(relative, fileName); fileDb().deleteFile(relative, fileName); deleted.push(fileName); }
-          catch { failed.push(fileName); res.storageNeedsReview = true; }
+          const id = randomUUID();
+          try {
+            await store.trashFile(relative, fileName, id, () => {
+              metadata.stageFileTrash(id, store.id, relative, fileName);
+              disableFileShares(relative, fileName);
+            });
+            disableFileShares(relative, fileName);
+            metadata.finishFileTrash(id, store.id, relative, fileName);
+            deleted.push(fileName);
+          } catch {
+            failed.push(fileName);
+            res.storageNeedsReview ||= store.type === 'smb' || Boolean(metadata.fileTrash(id));
+          }
         }
         json(res, 200, { moved: deleted, failed });
       } catch (err) { storageFailure(res, err, 404, 'Could not open that folder.'); }

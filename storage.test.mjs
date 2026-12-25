@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
@@ -105,10 +106,65 @@ test('additive migration preserves legacy auth/notes/shares/state and stable, pr
   assert.equal(db.getState('ui').view, 'list');
   const inspection = new DatabaseSync(db.file);
   try {
-    assert.equal(inspection.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get().count, 1);
+    assert.equal(inspection.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get().count, 2);
     assert.equal(inspection.prepare('SELECT COUNT(*) AS count FROM files').get().count, 1);
   } finally { inspection.close(); }
   assert.throws(() => createRegistry({ db, localRoot, mounts: [{ ...mount, source: '//different/share' }], factories }), /cannot be retargeted/);
+});
+
+test('file Trash stays on SMB, survives a restart and outage, and restores without overwriting', async t => {
+  const { localRoot, nasRoot, mount } = await fixture(t);
+  const db = openDatabase(localRoot, { initialPassword: password });
+  let mounted = true;
+  const factories = { local: createLocal, smb: config => createSmb(config, {
+    inspect: async () => mounted ? [{ id: '42', parent: '1', root: '/', mountPoint: nasRoot, source: mount.source, type: 'cifs', options: ['rw'], superOptions: ['vers=3.1.1'] }] : [],
+    fdMountId: async () => '42',
+  }) };
+  let registry = createRegistry({ db, localRoot, mounts: [mount], factories });
+  t.after(() => { registry.close(); db.close(); });
+  const name = 'report.txt', trashId = randomUUID(), folder = 'work';
+  const trashPath = path.join(nasRoot, '.dropfiles-trash', trashId, 'data');
+  await writeFile(path.join(localRoot, name), 'local');
+  await mkdir(path.join(nasRoot, folder));
+  await writeFile(path.join(nasRoot, folder, name), 'on NAS');
+  await registry.withProvider('nas', async store => {
+    await store.trashFile(folder, name, trashId, () => registry.metadata.stageFileTrash(trashId, store.id, folder, name));
+    registry.metadata.finishFileTrash(trashId, store.id, folder, name);
+    assert.deepEqual(await store.list(folder), []);
+    await assert.rejects(store.list('.dropfiles-trash'));
+  }, { write: true });
+  assert.equal(await readFile(trashPath, 'utf8'), 'on NAS');
+  assert.equal(await readFile(path.join(localRoot, name), 'utf8'), 'local');
+  registry.close();
+  registry = createRegistry({ db, localRoot, mounts: [mount], factories });
+  const entry = registry.metadata.fileTrash(trashId);
+  assert.equal(entry.state, 'ready');
+  mounted = false;
+  await assert.rejects(registry.withProvider(entry.provider_id, store => store.purgeFile(trashId), { write: true }), { code: 'mount-unavailable' });
+  assert.equal(registry.metadata.listFileTrash().length, 1);
+  mounted = true;
+  await rm(path.join(nasRoot, folder), { recursive: true });
+  const restore = () => registry.withProvider(entry.provider_id, store => store.restoreFile(trashId, folder, name), { write: true });
+  await assert.rejects(restore(), { code: 'restore-folder' });
+  await mkdir(path.join(nasRoot, folder));
+  await writeFile(path.join(nasRoot, folder, name), 'replacement');
+  await assert.rejects(restore(), { code: 'restore-conflict' });
+  assert.equal(await readFile(path.join(nasRoot, folder, name), 'utf8'), 'replacement');
+  assert.equal(await readFile(trashPath, 'utf8'), 'on NAS');
+  await rm(path.join(nasRoot, folder, name));
+  const info = await restore();
+  registry.metadata.finishFileRestore(entry, info.size, false);
+  assert.equal(await readFile(path.join(nasRoot, folder, name), 'utf8'), 'on NAS');
+  assert.equal(registry.metadata.listFileTrash().length, 0);
+  await assert.rejects(readFile(trashPath), { code: 'ENOENT' });
+  await registry.withProvider('nas', async store => {
+    await store.trashFile(folder, name, trashId, () => registry.metadata.stageFileTrash(trashId, store.id, folder, name));
+    registry.metadata.finishFileTrash(trashId, store.id, folder, name);
+    await store.purgeFile(trashId);
+    registry.metadata.forgetFileTrash(trashId);
+    await assert.rejects(store.stat(folder, name));
+  }, { write: true });
+  await assert.rejects(readFile(trashPath), { code: 'ENOENT' });
 });
 
 async function start(t, { localRoot, env }) {
@@ -148,6 +204,9 @@ test('HTTP storage settings stay private; an offline default never falls back, w
   registered.metadata.forProvider('nas').recordFile('', 'remote.txt', 10, false);
   const shareKey = '/share/file?name=remote.txt&provider=nas';
   db.enableShare(shareKey);
+  const trashId = randomUUID();
+  registered.metadata.stageFileTrash(trashId, 'nas', '', 'archived.txt');
+  registered.metadata.finishFileTrash(trashId, 'nas', '', 'archived.txt');
   registered.close(); db.close();
   const { base } = await start(t, { localRoot, env: { ...cleanEnv(), SMB_MOUNTS_FILE: config, ALLOWED_STORAGE_ROOTS: JSON.stringify([nasRoot]) } });
   assert.ok(base);
@@ -156,6 +215,8 @@ test('HTTP storage settings stay private; an offline default never falls back, w
   const call = (route, init = {}) => fetch(base + route, { ...init, headers: { ...init.headers, ...(cookie ? { Cookie: cookie } : {}) } });
   const post = (route, body) => call(route, { method: 'POST', headers: jsonHeaders, body: JSON.stringify(body) });
   assert.equal((await call('/api/storage')).status, 401);
+  assert.equal((await call('/api/trash')).status, 401);
+  assert.equal((await post('/api/trash/files', { key: `file:${trashId}`, action: 'purge' })).status, 401);
   assert.equal((await call('/api/files?name=unauthorized.txt&provider=nas', { method: 'POST', body: 'no' })).status, 401);
   const login = await post('/api/auth/login', { username: 'admin', password });
   cookie = login.headers.get('set-cookie').split(';')[0];
@@ -180,6 +241,15 @@ test('HTTP storage settings stay private; an offline default never falls back, w
   await assert.rejects(readFile(path.join(nasRoot, 'never-fallback.txt')));
   assert.equal((await upload('local.txt', 'local')).status, 201);
   assert.equal(await (await call('/api/download?name=local.txt')).text(), 'fixture bytes');
+  const [trashEntry] = await (await call('/api/trash')).json();
+  assert.equal(trashEntry.provider, 'nas');
+  assert.equal(trashEntry.label, 'archived.txt');
+  for (const action of ['restore', 'purge']) {
+    const result = await post('/api/trash/files?provider=local', { key: trashEntry.key, action });
+    assert.equal(result.status, 503);
+  }
+  assert.deepEqual(await (await call('/api/trash')).json(), [trashEntry]);
+  await assert.rejects(readFile(path.join(localRoot, 'archived.txt')), { code: 'ENOENT' });
   assert.equal((await call('/api/images?provider=nas')).status, 503);
   assert.equal((await call('/api/notes')).status, 200);
   assert.equal((await post('/api/storage', { id: 'nas', action: 'update', root: '/arbitrary' })).status, 400);

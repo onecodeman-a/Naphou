@@ -6,7 +6,9 @@ export interface SavedFile { id?: string; provider?: string; name: string; size:
 export interface SavedLink { url: string; title: string }
 export interface SavedNote { id: number; text: string }
 export type SavedItem = SavedLink | SavedNote;
-export interface TrashItem { kind: 'note' | 'link'; key: string; label: string; deletedAt: string }
+interface TrashEntry { key: string; label: string; deletedAt: string }
+export type TrashItem = (TrashEntry & { kind: 'note' | 'link' }) |
+  (TrashEntry & { kind: 'file'; folder: string; destination: string; provider: string; state: 'ready' | 'pending' });
 export const isLinkNote = (item: SavedItem): item is SavedLink => 'url' in item;
 export const isLinkText = (value: string) => {
   if (!value || /[\x00-\x1f]/u.test(value) || /\s/u.test(value.trim())) return false;
@@ -100,6 +102,9 @@ export class DropfilesApi {
   trash(): Promise<TrashItem[]> { return firstValueFrom(this.http.get<TrashItem[]>('/api/trash')); }
   restoreTrash(keys: string[]): Promise<{ changed: string[] }> { return this.post('/api/links', { action: 'restore', keys }, 'Could not restore items.'); }
   purgeTrash(keys: string[]): Promise<{ changed: string[] }> { return this.post('/api/links', { action: 'purge', keys }, 'Could not permanently delete items.'); }
+  fileTrashAction(key: string, action: 'restore' | 'purge'): Promise<{ changed: string[] }> {
+    return this.post('/api/trash/files', { key, action }, 'Could not update file Trash.');
+  }
 
   links(): Promise<SavedItem[]> {
     return firstValueFrom(this.http.get<SavedItem[]>('/api/links'));
@@ -157,7 +162,7 @@ export class DropfilesApi {
   }
 
   deleteFiles(folder: string, names: string[]): Promise<GroupResult> {
-    return this.post(providerRoute('/api/delete', this.provider), { folder, names }, 'Could not delete selected files.');
+    return this.post(providerRoute('/api/trash/files/move', this.provider), { folder, names }, 'Could not move selected files to Trash.');
   }
 
   group(source: string, target: string, names: string[]): Promise<GroupResult> {

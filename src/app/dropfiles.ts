@@ -275,7 +275,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       if (this.settingsPoll) clearInterval(this.settingsPoll);
       this.settingsPoll = setInterval(() => void this.refreshSettingsStructure(), 3000);
     } else {
-      if (tab === 'trash') void this.loadLinks();
+      if (tab === 'trash') void this.refreshTrash();
       if (this.settingsPoll) clearInterval(this.settingsPoll);
       this.settingsPoll = undefined;
       this.saveUiState();
@@ -565,12 +565,14 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   markdown(text: string) { return markdownToHtml(text); }
 
   async loadLinks() {
-    try {
-      const links = await this.api.links();
+    await Promise.all([this.refreshTrash(), this.api.links().then(links => {
       this.links.set(links);
-      try { this.trash.set(await this.api.trash()); } catch { /* Existing clients may not expose trash yet. */ }
       void this.refreshShared(links.map(item => this.itemShareUrl(item)));
-    } catch { /* The file list remains usable if note storage is unavailable. */ }
+    }).catch(() => { /* The file list remains usable if note storage is unavailable. */ })]);
+  }
+
+  private async refreshTrash() {
+    try { this.trash.set(await this.api.trash()); } catch { /* Keep the previous list if the server is unavailable. */ }
   }
 
   toggleLink(key: string, checked: boolean) {
@@ -632,22 +634,34 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not delete notes.', error: true }); }
   }
 
-  async restoreTrash(key: string) {
+  async restoreTrash(item: import('./dropfiles-api').TrashItem) {
+    if (this.busy()) return;
+    this.busy.set(true);
     try {
-      const { changed } = await this.api.restoreTrash([key]);
+      const { changed } = await (item.kind === 'file' ? this.api.fileTrashAction(item.key, 'restore') : this.api.restoreTrash([item.key]));
       this.trash.update(items => items.filter(item => !changed.includes(item.key)));
-      await this.loadLinks();
+      if (item.kind !== 'file') await this.loadLinks();
+      else if (item.provider === this.currentProvider() && item.folder === this.currentFolder()) await this.loadSavedImages();
       this.notice.set({ text: 'Item restored.', error: false });
-    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not restore item.', error: true }); }
+    } catch (error) {
+      if (item.kind === 'file') await this.refreshTrash();
+      this.notice.set({ text: error instanceof Error ? error.message : 'Could not restore item.', error: true });
+    }
+    finally { this.busy.set(false); }
   }
 
-  async purgeTrash(key: string) {
-    if (!confirm('Permanently delete this item? This cannot be undone.')) return;
+  async purgeTrash(item: import('./dropfiles-api').TrashItem) {
+    if (this.busy() || !confirm('Permanently delete this item? This cannot be undone.')) return;
+    this.busy.set(true);
     try {
-      const { changed } = await this.api.purgeTrash([key]);
+      const { changed } = await (item.kind === 'file' ? this.api.fileTrashAction(item.key, 'purge') : this.api.purgeTrash([item.key]));
       this.trash.update(items => items.filter(item => !changed.includes(item.key)));
       this.notice.set({ text: 'Item permanently deleted.', error: false });
-    } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not permanently delete item.', error: true }); }
+    } catch (error) {
+      if (item.kind === 'file') await this.refreshTrash();
+      this.notice.set({ text: error instanceof Error ? error.message : 'Could not permanently delete item.', error: true });
+    }
+    finally { this.busy.set(false); }
   }
 
   async saveLink() {
@@ -816,16 +830,21 @@ export class DropfilesComponent implements OnInit, OnDestroy {
 
   async deleteSelected() {
     const chosen = [...this.selected()];
-    if (this.busy() || this.loading() || !chosen.length || !confirm(`Permanently delete ${chosen.length} selected ${chosen.length === 1 ? 'file' : 'files'} from the server? This cannot be undone.`)) return;
+    if (this.busy() || this.loading() || !chosen.length || !confirm(`Move ${chosen.length} selected ${chosen.length === 1 ? 'file' : 'files'} to Trash?`)) return;
     this.busy.set(true);
     try {
       const names = chosen.map(entry => entry.savedName ?? entry.file.name);
       const result = await this.api.deleteFiles(this.currentFolder(), names);
       const deleted = new Set(result.moved);
-      this.entries.update(entries => entries.filter(entry => !entry.saved || !deleted.has(entry.savedName ?? entry.file.name)));
+      this.entries.update(entries => entries.filter(entry => {
+        if (!entry.saved || !deleted.has(entry.savedName ?? entry.file.name)) return true;
+        this.release(entry);
+        return false;
+      }));
       this.setFilePage(this.filePage());
       this.selectAll(false);
-      this.notice.set({ text: result.failed.length ? `Deleted ${result.moved.length}; could not delete ${result.failed.length}.` : `Permanently deleted ${result.moved.length} ${result.moved.length === 1 ? 'file' : 'files'}.`, error: result.failed.length > 0 });
+      await this.refreshTrash();
+      this.notice.set({ text: result.failed.length ? `Moved ${deleted.size} to Trash; could not move ${result.failed.length}.` : `Moved ${deleted.size} ${deleted.size === 1 ? 'file' : 'files'} to Trash.`, error: result.failed.length > 0 });
     } catch (error) {
       this.notice.set({ text: error instanceof Error ? error.message : 'Could not delete selected files.', error: true });
     } finally { this.busy.set(false); }
