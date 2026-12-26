@@ -96,6 +96,8 @@ No more than two remote leases/transfers run concurrently in one application pro
 
 SMB publishing uses exclusive streamed copies, not hard links (which many SMB shares do not support). A hidden `.dropfiles-pending-*` marker guards non-atomic publication. Pending/incomplete files cannot be downloaded as complete, and a folder with pending markers rejects reconciliation rather than deleting metadata from an incomplete listing. Successful copies are fsynced; normal failures clean up exclusively created partial output. Interrupted operations are retained as `needs-review` on restart; no destructive automatic repair occurs.
 
+Rename uses the share's native rename so it stays a metadata operation and does not copy file bytes. It still refuses to replace an occupied name.
+
 If a marker persists, stop conflicting writes, inspect its small JSON target name and the corresponding file on the actual mounted share, consult the operation journal/backups, then deliberately retry, restore or remove a confirmed partial upload and its marker. Never blindly delete markers, unrelated files or metadata: a quota/outage may have interrupted cleanup. Completed operation history is retained; retention/automated reconciliation is not implemented yet.
 
 Read-only/permission, quota/disk-full, unavailable mount, busy and pending-transfer failures have sanitized actionable messages. A failed remote listing is not evidence that files were deleted. Failed deletes retain metadata unless the byte deletion completed. Filesystem and SQLite changes are not one distributed transaction; uncertain failures remain visible for operator review.

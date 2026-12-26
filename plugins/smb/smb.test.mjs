@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, readdir, rename, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, readdir, rename, rm, symlink, lstat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -47,8 +47,11 @@ for (const type of ['local', 'smb']) test(`${type} plugin contract: streaming CR
   assert.equal((await provider.stat('', 'sample.txt')).size, 7);
   assert.deepEqual((await provider.list()).map(file => file.name), ['sample (1).txt', 'sample.txt']);
   await assert.rejects(provider.rename('', 'sample.txt', 'sample (1).txt'), error => error.code === (type === 'smb' ? 'conflict' : 'EEXIST'));
+  const beforeRename = await lstat(path.join(root, 'sample.txt'));
   await provider.rename('', 'sample.txt', 'renamed.txt');
   assert.equal(await readFile(path.join(root, 'renamed.txt'), 'utf8'), 'one two');
+  assert.equal((await lstat(path.join(root, 'renamed.txt'))).ino, beforeRename.ino);
+  await assert.rejects(lstat(path.join(root, 'sample.txt')), { code: 'ENOENT' });
   assert.equal(await provider.move('', 'nested/child', 'renamed.txt'), 'renamed.txt');
   assert.equal((await bytes(await provider.downloadStream('nested/child', 'renamed.txt'))).toString(), 'one two');
   await provider.delete('nested/child', 'renamed.txt');
@@ -121,6 +124,26 @@ test('interrupted non-atomic publications stay hidden and cannot be downloaded a
   await assert.rejects(provider.list(), error => error.code === 'pending-transfer');
   await assert.rejects(provider.downloadStream('', 'partial.txt'), error => error.code === 'pending-transfer');
   assert.equal(await readFile(path.join(root, 'partial.txt'), 'utf8'), 'partial'); // No destructive auto-repair.
+});
+
+test('SMB rename is a metadata operation and still refuses an occupied name', async t => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'naphou-smb-rename-'));
+  const root = path.join(temp, 'mount');
+  await mkdir(root);
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const store = filesystemProvider({ id: 'nas', type: 'smb', copy: true, acquire: async () => ({ root, close: async () => {} }) });
+  const payload = Buffer.alloc(256 * 1024, 9);
+  await writeFile(path.join(root, 'big.bin'), payload);
+  await writeFile(path.join(root, 'taken.bin'), 'occupied');
+  const before = await lstat(path.join(root, 'big.bin'));
+  await store.rename('', 'big.bin', 'renamed.bin');
+  const after = await lstat(path.join(root, 'renamed.bin'));
+  assert.equal(after.ino, before.ino);
+  assert.deepEqual(await readFile(path.join(root, 'renamed.bin')), payload);
+  await assert.rejects(lstat(path.join(root, 'big.bin')), { code: 'ENOENT' });
+  await assert.rejects(store.rename('', 'renamed.bin', 'taken.bin'), { code: 'conflict' });
+  assert.equal(await readFile(path.join(root, 'taken.bin'), 'utf8'), 'occupied');
+  assert.deepEqual(await readFile(path.join(root, 'renamed.bin')), payload);
 });
 
 test('quota and permission errors are typed', async () => {

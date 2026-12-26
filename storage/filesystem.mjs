@@ -57,6 +57,17 @@ async function pendingNames(directory, entries) {
   }
   return names;
 }
+async function exclusiveRename(source, destination) {
+  try { await lstat(destination); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    await rename(source, destination);
+    return;
+  }
+  const error = new Error('EEXIST');
+  error.code = 'EEXIST';
+  throw error;
+}
 export async function exclusiveCopy(source, destination, signal) {
   const input = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW);
   const marker = path.join(path.dirname(destination), `.dropfiles-pending-${randomUUID()}`);
@@ -279,7 +290,16 @@ export function filesystemProvider({ id, type, acquire, copy = false }) {
           const { file } = await regular(folder, name);
           const destination = await filePath(folder, newName);
           if (name === newName) return newName;
-          if (copy) await exclusiveCopy(file, destination, signal); else await link(file, destination);
+          // SMB shares often lack hard links, but rename is a metadata operation.
+          // Copying the bytes would make large-file renames scale with size.
+          if (copy) {
+            await exclusiveRename(file, destination);
+            if (!(await readdir(path.dirname(destination))).includes(newName)) {
+              throw new StorageError('unsupported-name', 'The NAS changed this filename. Choose a portable filename without trailing dots/spaces or reserved characters.', 400);
+            }
+            return newName;
+          }
+          await link(file, destination);
           try { await unlink(file); } catch (error) { await unlink(destination).catch(() => {}); throw error; }
           return newName;
         },
