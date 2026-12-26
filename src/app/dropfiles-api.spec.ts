@@ -1,7 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DropfilesApi } from './dropfiles-api';
 
 let api: DropfilesApi;
@@ -11,9 +11,30 @@ beforeEach(() => {
   api = TestBed.inject(DropfilesApi);
   http = TestBed.inject(HttpTestingController);
 });
-afterEach(() => http.verify());
+afterEach(() => { http.verify(); vi.unstubAllGlobals(); });
 
 describe('DropfilesApi', () => {
+  it('reads move progress across arbitrary stream chunk boundaries', async () => {
+    api.provider = 'nas';
+    const progress = { type: 'progress', phase: 'moving', totalFiles: 1, processedFiles: 0, totalBytes: 100, completedBytes: 50, currentFile: 'photo.png' };
+    const text = JSON.stringify(progress) + '\n' + JSON.stringify({ type: 'result', moved: ['photo.png'], failed: [] }) + '\n';
+    const encoder = new TextEncoder();
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, body: new ReadableStream({ start(controller) {
+      for (const part of [text.slice(0, 13), text.slice(13, 80), text.slice(80)]) controller.enqueue(encoder.encode(part));
+      controller.close();
+    } }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const report = vi.fn();
+    expect(await api.group('', 'Photos/2026', ['photo.png'], report)).toEqual({ moved: ['photo.png'], failed: [] });
+    expect(report).toHaveBeenCalledWith(progress);
+    expect(fetchMock).toHaveBeenCalledWith('/api/group?provider=nas', expect.objectContaining({ credentials: 'same-origin', headers: expect.objectContaining({ 'X-Dropfiles-Upload': '1' }) }));
+  });
+
+  it('does not report success when a move stream ends without a result', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, body: new ReadableStream({ start(controller) { controller.close(); } }) }));
+    await expect(api.group('', 'Photos', ['photo.png'], vi.fn())).rejects.toThrow('interrupted');
+  });
+
   it('loads one folder level for the sidebar tree', async () => {
     const pending = api.folderChildren('Trips');
     http.expectOne('/api/folders?folder=Trips').flush([{ path: 'Trips/Photos', depth: 1 }]);

@@ -74,6 +74,79 @@ function addThrough(selector: string, type: 'drop' | 'change', files: File[]) {
 }
 
 describe('Dropfiles', () => {
+  describe('file sort direction', () => {
+    beforeEach(() => {
+      window.localStorage.removeItem('dropfiles-sort-mode');
+      window.localStorage.removeItem('dropfiles-sort-direction');
+    });
+    afterEach(() => {
+      window.localStorage.removeItem('dropfiles-sort-mode');
+      window.localStorage.removeItem('dropfiles-sort-direction');
+    });
+
+    it.each([
+      ['name', ['Alpha.txt', 'bravo.png', 'charlie.pdf']],
+      ['size', ['bravo.png', 'charlie.pdf', 'Alpha.txt']],
+      ['created', ['bravo.png', 'charlie.pdf', 'Alpha.txt']],
+      ['modified', ['charlie.pdf', 'Alpha.txt', 'bravo.png']],
+      ['type', ['charlie.pdf', 'bravo.png', 'Alpha.txt']],
+    ] as const)('sorts %s ascending and descending without mutating entries', (mode, ascending) => {
+      const entries = [
+        { saved: true, file: { name: 'Alpha.txt', size: 30, createdAt: 30, modifiedAt: 20 } },
+        { saved: true, file: { name: 'bravo.png', size: 10, createdAt: 10, modifiedAt: 30 } },
+        { saved: true, file: { name: 'charlie.pdf', size: 20, createdAt: 20, modifiedAt: 10 } },
+      ];
+      app.entries.set(entries);
+      app.sortMode.set(mode);
+      app.sortDirection.set('asc');
+      expect(app.sortedEntries().map(entry => entry.file.name)).toEqual(ascending);
+      app.sortDirection.set('desc');
+      expect(app.sortedEntries().map(entry => entry.file.name)).toEqual([...ascending].reverse());
+      expect(app.entries()).toEqual(entries);
+      expect(app.entries().map(entry => entry.file.name)).toEqual(['Alpha.txt', 'bravo.png', 'charlie.pdf']);
+    });
+
+    it('toggles direction from the toolbar and persists it across sort methods', async () => {
+      await openPage();
+      const toggle = element<HTMLButtonElement>('.sort-direction');
+      expect(toggle.getAttribute('aria-label')).toContain('Sort order: ascending');
+      toggle.click();
+      fixture.detectChanges();
+      expect(app.sortDirection()).toBe('desc');
+      expect(toggle.getAttribute('aria-label')).toContain('Sort order: descending');
+      expect(window.localStorage.getItem('dropfiles-sort-direction')).toBe('desc');
+      app.setSortMode('size');
+      expect(app.sortDirection()).toBe('desc');
+      toggle.click();
+      expect(app.sortDirection()).toBe('asc');
+      expect(window.localStorage.getItem('dropfiles-sort-direction')).toBe('asc');
+    });
+
+    it('restores the saved sort mode and direction', async () => {
+      window.localStorage.setItem('dropfiles-sort-mode', 'size');
+      window.localStorage.setItem('dropfiles-sort-direction', 'asc');
+      await openPage();
+      expect(app.sortMode()).toBe('size');
+      expect(app.sortDirection()).toBe('asc');
+    });
+
+    it('preserves legacy descending order for saved numeric sorts without a saved direction', async () => {
+      window.localStorage.setItem('dropfiles-sort-mode', 'created');
+      await openPage();
+      expect(app.sortDirection()).toBe('desc');
+    });
+
+    it('returns to page one when the sort mode or direction changes', () => {
+      app.entries.set(Array.from({ length: 25 }, (_, index) => ({ saved: true, file: { name: `${index}.txt`, size: index } })));
+      app.setFilePage(2);
+      app.setSortMode('size');
+      expect(app.filePage()).toBe(1);
+      app.setFilePage(2);
+      app.toggleSortDirection();
+      expect(app.filePage()).toBe(1);
+    });
+  });
+
   describe('one-click note copying', () => {
     let clipboardDescriptor: PropertyDescriptor | undefined;
     let commandDescriptor: PropertyDescriptor | undefined;
@@ -653,12 +726,20 @@ describe('Dropfiles', () => {
     await openPage();
     for (const row of fixture.nativeElement.querySelectorAll('.file-row input[type=checkbox]')) row.click();
     fixture.detectChanges();
-    const name = element<HTMLInputElement>('.move-form input');
-    name.value = 'Summer plans';
-    element<HTMLButtonElement>('.move-form button').click();
+    const dialog = element<HTMLDialogElement>('.move-dialog');
+    dialog.showModal = vi.fn();
+    dialog.close = vi.fn();
+    await app.showMoveDialog(dialog);
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(api.group).toHaveBeenCalledWith('', 'Summer plans', [image.name, notes.name]);
+    const name = element<HTMLInputElement>('.move-new-folder input');
+    name.value = 'Summer plans';
+    name.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    element<HTMLButtonElement>('.move-dialog-footer .button-primary').click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(api.group).toHaveBeenCalledWith('', 'Summer plans', [image.name, notes.name], expect.any(Function));
     expect(app.currentFolder()).toBe('Summer plans');
     expect(app.entries()).toHaveLength(2);
     expect(api.images).toHaveBeenLastCalledWith('Summer plans');
@@ -666,6 +747,100 @@ describe('Dropfiles', () => {
     app.addFiles([notes]);
     await app.saveFiles();
     expect(api.upload).toHaveBeenCalledWith(notes, 'Summer plans');
+  });
+
+  it('defaults the move dialog to Root even from a nested source or a previous destination', async () => {
+    await openPage();
+    app.currentFolder.set('Photos/2026');
+    app.moveFolder.set('Previous/Destination');
+    app.movePath.set('Previous/Destination');
+    app.moveNewFolder.set('Old draft');
+    api.folderChildren.mockResolvedValueOnce([{ path: 'Photos', depth: 0 }]);
+    const dialog = { showModal: vi.fn() } as unknown as HTMLDialogElement;
+    app.showMoveDialog(dialog);
+    await fixture.whenStable();
+    expect(dialog.showModal).toHaveBeenCalled();
+    expect(api.folderChildren).toHaveBeenLastCalledWith('');
+    expect(app.moveFolder()).toBe('');
+    expect(app.movePath()).toBe('');
+    expect(app.moveChildren()).toEqual([{ path: 'Photos', depth: 0 }]);
+    expect(app.moveNewFolder()).toBe('');
+    expect(app.currentFolder()).toBe('Photos/2026');
+  });
+
+  it('browses nested move destinations without changing the source listing', async () => {
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [image] });
+    await openPage();
+    app.selectAll(true);
+    api.folderChildren.mockImplementation(async folder => folder === 'Photos' ? [{ path: 'Photos/2026', depth: 1 }] : []);
+    await app.browseMoveFolder('Photos');
+    expect(app.moveChildren()).toEqual([{ path: 'Photos/2026', depth: 1 }]);
+    await app.browseMoveFolder('/Photos/2026/');
+    expect(app.moveFolder()).toBe('Photos/2026');
+    expect(app.moveParent()).toBe('Photos');
+    expect(app.currentFolder()).toBe('');
+    const dialog = { close: vi.fn() } as unknown as HTMLDialogElement;
+    await app.confirmMove(dialog);
+    expect(api.group).toHaveBeenCalledWith('', 'Photos/2026', [image.name], expect.any(Function));
+    expect(dialog.close).toHaveBeenCalled();
+  });
+
+  it('allows choosing Root from a nested source', async () => {
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [image] });
+    await openPage();
+    app.currentFolder.set('Photos/2026');
+    app.selectAll(true);
+    await app.browseMoveFolder('');
+    await app.confirmMove({ close: vi.fn() } as unknown as HTMLDialogElement);
+    expect(api.group).toHaveBeenCalledWith('Photos/2026', '', [image.name], expect.any(Function));
+    expect(app.currentFolder()).toBe('');
+  });
+
+  it('reports invalid or unavailable destination paths without changing the source', async () => {
+    await openPage();
+    api.folderChildren.mockClear();
+    await app.browseMoveFolder('../outside');
+    expect(api.folderChildren).not.toHaveBeenCalled();
+    expect(app.moveError()).toContain('relative to Root');
+    api.folderChildren.mockRejectedValueOnce(new Error('Folder not found'));
+    await app.browseMoveFolder('missing/nested');
+    expect(app.moveError()).toBe('Folder not found');
+    expect(app.currentFolder()).toBe('');
+    expect(app.moveLoading()).toBe(false);
+  });
+
+  it('ignores stale destination browsing responses', async () => {
+    await openPage();
+    let resolve!: (value: { path: string; depth: number }[]) => void;
+    api.folderChildren.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const first = app.browseMoveFolder('old');
+    await app.browseMoveFolder('new');
+    resolve([{ path: 'old/child', depth: 1 }]);
+    await first;
+    expect(app.moveFolder()).toBe('new');
+    expect(app.moveChildren()).toEqual([]);
+  });
+
+  it('shows live byte progress and warns against refreshing during moves', async () => {
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [image] });
+    await openPage();
+    app.selectAll(true);
+    let finish!: (result: { moved: string[]; failed: string[] }) => void;
+    api.group.mockImplementationOnce((_source, _target, _names, report) => {
+      report?.({ phase: 'moving', totalFiles: 1, processedFiles: 0, totalBytes: 256, completedBytes: 128, currentFile: image.name });
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const moving = app.moveSelected('Summer');
+    fixture.detectChanges();
+    expect(app.movePercent()).toBe(50);
+    expect(element<HTMLProgressElement>('.move-progress progress').value).toBe(50);
+    expect(element('.move-progress-file').textContent).toBe(image.name);
+    const event = new Event('beforeunload', { cancelable: true });
+    app.warnMoving(event as BeforeUnloadEvent);
+    expect(event.defaultPrevented).toBe(true);
+    finish({ moved: [image.name], failed: [] });
+    await moving;
+    expect(app.moveProgress()).toBeNull();
   });
 
   it('keeps only failed moves selected for retry', async () => {

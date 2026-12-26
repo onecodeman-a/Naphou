@@ -53,6 +53,7 @@ for (const type of ['local', 'smb']) test(`${type} plugin contract: streaming CR
   assert.equal((await lstat(path.join(root, 'renamed.txt'))).ino, beforeRename.ino);
   await assert.rejects(lstat(path.join(root, 'sample.txt')), { code: 'ENOENT' });
   assert.equal(await provider.move('', 'nested/child', 'renamed.txt'), 'renamed.txt');
+  assert.equal((await lstat(path.join(root, 'nested/child', 'renamed.txt'))).ino, beforeRename.ino);
   assert.equal((await bytes(await provider.downloadStream('nested/child', 'renamed.txt'))).toString(), 'one two');
   await provider.delete('nested/child', 'renamed.txt');
   assert.deepEqual(await provider.list('nested/child'), []);
@@ -112,6 +113,9 @@ test('disconnect never writes locally; pinned access survives a simulated mount-
     disconnect();
     await scoped.uploadStream('', 'pinned.txt', Readable.from(['network fixture']));
     assert.equal(await readFile(path.join(root + '-detached', 'pinned.txt'), 'utf8'), 'network fixture');
+    const before = await lstat(path.join(root + '-detached', 'pinned.txt'));
+    await scoped.move('', 'nested', 'pinned.txt');
+    assert.equal((await lstat(path.join(root + '-detached', 'nested', 'pinned.txt'))).ino, before.ino);
     assert.deepEqual(await readdir(root), []);
   }, { write: true });
   await assert.rejects(provider.list(), error => error.code === 'mount-unavailable');
@@ -144,6 +148,83 @@ test('SMB rename is a metadata operation and still refuses an occupied name', as
   await assert.rejects(store.rename('', 'renamed.bin', 'taken.bin'), { code: 'conflict' });
   assert.equal(await readFile(path.join(root, 'taken.bin'), 'utf8'), 'occupied');
   assert.deepEqual(await readFile(path.join(root, 'renamed.bin')), payload);
+});
+
+test('SMB copy fallback reports copied bytes and aborts clean up partial destinations', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dropfiles-move-progress-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = filesystemProvider({ id: 'nas', type: 'smb', copy: true, acquire: async () => ({ root, close: async () => {} }),
+    renameNoReplace: async () => { throw Object.assign(new Error('Unsupported native rename'), { code: 'EOPNOTSUPP' }); } });
+  const payload = Buffer.alloc(256 * 1024, 7);
+  await writeFile(path.join(root, 'data.bin'), payload);
+  const updates = [];
+  await store.move('', 'nested', 'data.bin', { onProgress: bytes => updates.push(bytes) });
+  assert.equal(updates.at(-1), payload.length);
+  assert.ok(updates.length > 1);
+  assert.ok(updates.every((bytes, index) => index === 0 || bytes > updates[index - 1]));
+  assert.deepEqual(await readFile(path.join(root, 'nested', 'data.bin')), payload);
+  const controller = new AbortController();
+  await assert.rejects(store.move('nested', 'interrupted', 'data.bin', { signal: controller.signal, onProgress: () => controller.abort() }), { code: 'cancelled' });
+  assert.deepEqual(await readFile(path.join(root, 'nested', 'data.bin')), payload);
+  assert.deepEqual(await readdir(path.join(root, 'interrupted')), []);
+});
+
+test('SMB native moves preserve file identity and report completion without copying', async t => {
+  const { root, provider } = await fixture(t);
+  const payload = Buffer.alloc(256 * 1024, 7);
+  await writeFile(path.join(root, 'large.bin'), payload);
+  const before = await lstat(path.join(root, 'large.bin'));
+  const updates = [];
+  assert.equal(await provider.move('', 'nested/deep', 'large.bin', { onProgress: bytes => updates.push(bytes) }), 'large.bin');
+  assert.equal((await lstat(path.join(root, 'nested/deep', 'large.bin'))).ino, before.ino);
+  assert.deepEqual(updates, [payload.length]);
+  assert.deepEqual(await readFile(path.join(root, 'nested/deep', 'large.bin')), payload);
+  await assert.rejects(lstat(path.join(root, 'large.bin')), { code: 'ENOENT' });
+  // Moving back to the pinned lease root also inherits the correct directory FD.
+  assert.equal(await provider.move('nested/deep', '', 'large.bin'), 'large.bin');
+  assert.equal((await lstat(path.join(root, 'large.bin'))).ino, before.ino);
+});
+
+test('concurrent SMB native moves never overwrite existing files or each other', async t => {
+  const { root, provider } = await fixture(t);
+  for (const folder of ['first', 'second', 'target']) await mkdir(path.join(root, folder));
+  await writeFile(path.join(root, 'target', 'same.txt'), 'existing');
+  await writeFile(path.join(root, 'first', 'same.txt'), 'first');
+  await writeFile(path.join(root, 'second', 'same.txt'), 'second');
+  const sources = await Promise.all(['first', 'second'].map(folder => lstat(path.join(root, folder, 'same.txt'))));
+  const results = await Promise.all(['first', 'second'].map(folder => provider.move(folder, 'target', 'same.txt')));
+  assert.deepEqual([...results].sort(), ['same (1).txt', 'same (2).txt']);
+  assert.equal(await readFile(path.join(root, 'target', 'same.txt'), 'utf8'), 'existing');
+  for (let index = 0; index < results.length; index++) {
+    assert.equal((await lstat(path.join(root, 'target', results[index]))).ino, sources[index].ino);
+    assert.equal(await readFile(path.join(root, 'target', results[index]), 'utf8'), ['first', 'second'][index]);
+  }
+});
+
+test('SMB native moves safely copy when crossing filesystems or lacking syscall support', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dropfiles-move-fallback-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const code of ['EXDEV', 'ENOSYS', 'EINVAL']) {
+    await writeFile(path.join(root, 'data.bin'), 'original');
+    const store = filesystemProvider({ id: 'nas', type: 'smb', copy: true, acquire: async () => ({ root, close: async () => {} }),
+      renameNoReplace: async () => { throw Object.assign(new Error('Unsupported native rename'), { code }); } });
+    assert.equal(await store.move('', code, 'data.bin'), 'data.bin');
+    assert.equal(await readFile(path.join(root, code, 'data.bin'), 'utf8'), 'original');
+    await assert.rejects(lstat(path.join(root, 'data.bin')), { code: 'ENOENT' });
+  }
+});
+
+test('SMB native move failures do not copy on permission or uncertain errors', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dropfiles-move-failure-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, 'data.bin'), 'original');
+  for (const code of ['EACCES', 'EIO']) {
+    const store = filesystemProvider({ id: 'nas', type: 'smb', copy: true, acquire: async () => ({ root, close: async () => {} }),
+      renameNoReplace: async () => { throw Object.assign(new Error('Native rename failed'), { code }); } });
+    await assert.rejects(store.move('', 'target', 'data.bin'));
+    assert.equal(await readFile(path.join(root, 'data.bin'), 'utf8'), 'original');
+    assert.deepEqual(await readdir(path.join(root, 'target')), []);
+  }
 });
 
 test('quota and permission errors are typed', async () => {

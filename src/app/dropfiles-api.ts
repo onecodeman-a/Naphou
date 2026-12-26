@@ -25,6 +25,7 @@ export interface StorageProvider { id: string; type: string; label: string; enab
 export interface StorageSettings { plugins: { type: string; name: string; apiVersion: number }[]; providers: StorageProvider[]; defaultProvider: string; operationsNeedingReview: number }
 export interface SharedFolder { folder: string; images: SavedFile[]; files?: SavedFile[]; folders?: string[] }
 export interface GroupResult { moved: string[]; failed: string[] }
+export interface MoveProgress { phase: 'preparing' | 'moving'; totalFiles: number; processedFiles: number; totalBytes: number; completedBytes: number; currentFile: string }
 export interface UploadResult { name: string; provider?: string; id?: string }
 
 const providerRoute = (route: string, provider: string, explicit = false) => provider === 'local' && !explicit ? route : `${route}${route.includes('?') ? '&' : '?'}provider=${encodeURIComponent(provider)}`;
@@ -180,7 +181,43 @@ export class DropfilesApi {
     return this.post(providerRoute('/api/trash/files/move', this.provider), { folder, names }, 'Could not move selected files to Trash.');
   }
 
-  group(source: string, target: string, names: string[]): Promise<GroupResult> {
-    return this.post(providerRoute('/api/group', this.provider), { source, target, names }, 'Could not move the selected files.');
+  async group(source: string, target: string, names: string[], onProgress?: (progress: MoveProgress) => void): Promise<GroupResult> {
+    if (!onProgress) return this.post(providerRoute('/api/group', this.provider), { source, target, names }, 'Could not move the selected files.');
+    const response = await fetch(providerRoute('/api/group', this.provider), {
+      method: 'POST', credentials: 'same-origin', headers: { ...uploadHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source, target, names, progress: true }),
+    });
+    if (!response.ok) {
+      const detail = await response.json().catch(() => null);
+      throw new Error(detail?.error || 'Could not move the selected files.');
+    }
+    if (!response.body) throw new Error('Move progress stream unavailable.');
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let pending = '', result: GroupResult | undefined;
+    const consume = (line: string) => {
+      if (!line.trim()) return;
+      const event = JSON.parse(line);
+      if (event.type === 'progress') onProgress(event);
+      else if (event.type === 'result') result = { moved: event.moved, failed: event.failed };
+      else if (event.type === 'error') throw new Error(event.error);
+    };
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        pending += decoder.decode(value, { stream: !done });
+        let newline;
+        while ((newline = pending.indexOf('\n')) !== -1) {
+          consume(pending.slice(0, newline));
+          pending = pending.slice(newline + 1);
+        }
+        if (done) break;
+      }
+      consume(pending);
+      if (!result) throw new Error('Move connection interrupted. Refresh the folder listing to check which files moved.');
+      return result;
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
   }
 }

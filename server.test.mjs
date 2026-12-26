@@ -293,6 +293,14 @@ test('Node backend supports the app API and serves the frontend', async t => {
   assert.deepEqual(folders, [{ path: 'subfolder', depth: 0 }]);
   assert.equal((await get('/api/images?folder=subfolder')).status, 200);
   assert.deepEqual((await (await get('/api/search?q=subfolder+note')).json()).matches.map(file => file.folder), ['subfolder']);
+  const streamedMove = await postJson('/api/group', { source: 'subfolder', target: '', names: ['note.txt', 'missing.txt'], progress: true });
+  assert.equal(streamedMove.status, 200);
+  assert.match(streamedMove.headers.get('content-type'), /application\/x-ndjson/);
+  const moveEvents = (await streamedMove.text()).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(moveEvents[0].phase, 'preparing');
+  assert.ok(moveEvents.some(event => event.type === 'progress' && event.totalBytes === 11 && event.completedBytes === 11));
+  assert.deepEqual(moveEvents.at(-1), { type: 'result', moved: ['note.txt'], failed: ['missing.txt'] });
+  assert.equal((await postJson('/api/group', { source: '', target: 'subfolder', names: ['note.txt'] })).status, 200);
   const trashName = 'note (1).txt', query = `?name=${encodeURIComponent(trashName)}`;
   const trashShare = `/share/file${query}`;
   assert.equal((await postJson('/api/share', { key: trashShare, enabled: true })).status, 200);

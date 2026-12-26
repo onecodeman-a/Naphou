@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { Transform, Writable } from 'node:stream';
 import { StorageError, storageError } from './errors.mjs';
+import { nativeRenameNoReplace, canCopyInsteadOfRename } from './native-rename.mjs';
 
 export function validName(name) {
   return typeof name === 'string' && name.length > 0 && name !== '.' && name !== '..' && !name.startsWith('.') &&
@@ -68,7 +69,7 @@ async function exclusiveRename(source, destination) {
   error.code = 'EEXIST';
   throw error;
 }
-export async function exclusiveCopy(source, destination, signal) {
+export async function exclusiveCopy(source, destination, signal, onProgress) {
   const input = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW);
   const marker = path.join(path.dirname(destination), `.dropfiles-pending-${randomUUID()}`);
   let output, markerCreated = false, retainMarker = false;
@@ -95,6 +96,7 @@ export async function exclusiveCopy(source, destination, signal) {
         offset += bytesWritten;
       }
       position += bytesRead;
+      onProgress?.(position);
     }
     await output.sync();
     await output.close();
@@ -110,7 +112,7 @@ export async function exclusiveCopy(source, destination, signal) {
     if (markerCreated && !retainMarker) await unlink(marker).catch(() => {});
   }
 }
-export async function uniquePublish(source, directory, name, { copy = false, signal } = {}) {
+export async function uniquePublish(source, directory, name, { copy = false, signal, onProgress, renameFile } = {}) {
   if (!validName(name)) throw new Error('invalid-folder');
   const extension = path.extname(name), stem = name.slice(0, name.length - extension.length);
   for (let number = 0; number < 10000; number++) {
@@ -124,7 +126,8 @@ export async function uniquePublish(source, directory, name, { copy = false, sig
     }
     signal?.throwIfAborted();
     try {
-      if (copy) await exclusiveCopy(source, path.join(directory, candidate), signal);
+      if (renameFile) await renameFile(source, path.join(directory, candidate), { signal });
+      else if (copy) await exclusiveCopy(source, path.join(directory, candidate), signal, onProgress);
       else await link(source, path.join(directory, candidate));
       return candidate;
     } catch (error) { if (error.code !== 'EEXIST') throw error; }
@@ -134,7 +137,7 @@ export async function uniquePublish(source, directory, name, { copy = false, sig
 
 // Contract v1. A lease is request-scoped: SMB pins the verified mount with a directory FD.
 // Stream consumers must open their file descriptors before the lease callback completes.
-export function filesystemProvider({ id, type, acquire, copy = false }) {
+export function filesystemProvider({ id, type, acquire, copy = false, renameNoReplace = nativeRenameNoReplace }) {
   return {
     id, type, apiVersion: 1,
     capabilities: Object.freeze({ streaming: true, folders: true, rename: true, move: true, filesystemLease: true, crossProviderMove: false }),
@@ -303,10 +306,29 @@ export function filesystemProvider({ id, type, acquire, copy = false }) {
           try { await unlink(file); } catch (error) { await unlink(destination).catch(() => {}); throw error; }
           return newName;
         },
-        async move(sourceFolder, targetFolder, name) {
-          const { file } = await regular(sourceFolder, name);
+        async move(sourceFolder, targetFolder, name, { onProgress } = {}) {
+          const { file, info } = await regular(sourceFolder, name);
           const directory = await folderPath(root, targetFolder, true, { exactCase: copy });
-          const candidate = await uniquePublish(file, directory, name, { copy, signal });
+          if (copy) {
+            if ((await pendingNames(directory)).size) throw pendingFailure();
+            let renamed;
+            try {
+              renamed = await uniquePublish(file, directory, name, { signal, renameFile: renameNoReplace });
+            } catch (error) {
+              // Only known unsupported/cross-filesystem outcomes can safely retry.
+              // Permission, disconnect, and uncertain helper failures leave the
+              // operation failed instead of silently starting a second transfer.
+              if (!canCopyInsteadOfRename(error)) throw error;
+            }
+            if (renamed !== undefined) {
+              if (!(await readdir(directory)).includes(renamed)) {
+                throw new StorageError('unsupported-name', 'The NAS changed this filename. Choose a portable filename without trailing dots/spaces or reserved characters.', 400);
+              }
+              onProgress?.(info.size);
+              return renamed; // Native rename already removed the source name.
+            }
+          }
+          const candidate = await uniquePublish(file, directory, name, { copy, signal, onProgress });
           try { await unlink(file); } catch (error) { await unlink(path.join(directory, candidate)).catch(() => {}); throw error; }
           return candidate;
         },
@@ -335,6 +357,6 @@ export function filesystemProvider({ id, type, acquire, copy = false }) {
     downloadStream(folder, name, options) { return this.withAccess(store => store.downloadStream(folder, name), options); },
     delete(folder, name, options) { return this.withAccess(store => store.delete(folder, name), { ...options, write: true }); },
     rename(folder, name, next, options) { return this.withAccess(store => store.rename(folder, name, next), { ...options, write: true }); },
-    move(source, target, name, options) { return this.withAccess(store => store.move(source, target, name), { ...options, write: true }); },
+    move(source, target, name, options) { return this.withAccess(store => store.move(source, target, name, options), { ...options, write: true }); },
   };
 }

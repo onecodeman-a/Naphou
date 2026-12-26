@@ -270,11 +270,14 @@
     <section class="queue" aria-labelledby="queue-title" [hidden]="activeTab() !== 'files' || searchResultsVisible()">
       <div class="queue-header">
         <h2 id="queue-title">Files <span id="count">{{ entries().length }}</span></h2>
-        <label class="sort-control">Sort by
-          <select aria-label="Sort files by" [value]="sortMode()" (change)="setSortMode($any($event.target).value)">
-            <option value="name">Name</option><option value="created">Created</option><option value="modified">Modified</option>
+        <div class="sort-control">
+          <label for="file-sort-mode">Sort by</label>
+          <select id="file-sort-mode" aria-label="Sort files by" [value]="sortMode()" (change)="setSortMode($any($event.target).value)">
+            <option value="name">Name</option><option value="created">Created</option><option value="modified">Modified</option><option value="size">File size</option><option value="type">File type</option>
           </select>
-        </label>
+          <button type="button" class="sort-direction" [title]="sortDirection() === 'asc' ? 'Ascending — switch to descending' : 'Descending — switch to ascending'"
+            [attr.aria-label]="sortDirection() === 'asc' ? 'Sort order: ascending. Switch to descending' : 'Sort order: descending. Switch to ascending'" (click)="toggleSortDirection()"><span aria-hidden="true">{{ sortDirection() === 'asc' ? '↑' : '↓' }}</span></button>
+        </div>
         <div class="view-switch" role="group" aria-label="File view">
           <button type="button" [class.active]="viewMode() === 'list'" [attr.aria-pressed]="viewMode() === 'list'" aria-label="List view" (click)="setViewMode('list')"><svg><use href="#list-view"/></svg></button>
           <button type="button" [class.active]="viewMode() === 'tiles'" [attr.aria-pressed]="viewMode() === 'tiles'" aria-label="Tile view" (click)="setViewMode('tiles')"><svg><use href="#tile-view"/></svg></button>
@@ -285,27 +288,55 @@
         <div class="group-bar">
           <label><input #all type="checkbox" [disabled]="busy() || loading()"
             [checked]="selected().size === savedEntries().length" [indeterminate]="selected().size > 0 && selected().size < savedEntries().length"
-            (change)="selectAll(all.checked)"> Select all saved files</label>
+            (change)="selectAll(all.checked)"> {{ selected().size ? selected().size + ' selected' : 'Select all' }}</label>
           @if (selected().size) {
-            <button class="button" type="button" [disabled]="busy() || loading()" (click)="downloadSelected()">Download selected</button>
-            <button class="button danger" type="button" [disabled]="busy() || loading()" (click)="deleteSelected()">Move to Trash</button>
-            <form class="move-form" (submit)="$event.preventDefault(); submitMove(moveTo.value, newName.value)">
-              <label>Move {{ selected().size }} selected
-                <select #moveTo (change)="moveTarget.set(moveTo.value)" [disabled]="busy() || loading()">
-                  <option value="new">New subfolder</option>
-                  @if (currentFolder()) { <option value=":">Root</option> }
-                  @for (name of subfolders(); track name) {
-                    @if (name !== currentFolder()) { <option [value]="':' + name">{{ name }}</option> }
-                  }
-                </select>
-              </label>
-              <input #newName type="text" aria-label="New subfolder name" placeholder="Subfolder name" maxlength="255"
-                [hidden]="moveTarget() !== 'new'" [required]="moveTarget() === 'new'" [disabled]="busy() || loading() || moveTarget() !== 'new'">
-              <button type="submit" class="button button-primary" [disabled]="busy() || loading()">Move files</button>
-            </form>
+            <div class="selection-actions">
+              <button class="button" type="button" [disabled]="busy() || loading()" (click)="downloadSelected()">Download</button>
+              <button class="button danger" type="button" [disabled]="busy() || loading()" (click)="deleteSelected()">Trash</button>
+              <button class="button button-primary" type="button" [disabled]="busy() || loading()" (click)="showMoveDialog(moveDialog)">Move to…</button>
+            </div>
           }
         </div>
       }
+      <dialog #moveDialog class="move-dialog" aria-labelledby="move-dialog-title" (cancel)="busy() && $event.preventDefault()">
+        <header class="move-dialog-header">
+          <div><h2 id="move-dialog-title">Move {{ selected().size }} files</h2><p>Choose a destination in this storage.</p></div>
+          <button type="button" class="icon-button" aria-label="Close move dialog" [disabled]="busy()" (click)="moveDialog.close()"><svg><use href="#close"/></svg></button>
+        </header>
+        <form class="move-path-form" (submit)="$event.preventDefault(); browseMoveFolder(movePath())">
+          <label for="move-folder-path">Folder path from Root</label>
+          <div><input id="move-folder-path" type="text" placeholder="e.g. Photos/2026/December" [value]="movePath()" (input)="movePath.set($any($event.target).value)" [disabled]="busy()"><button class="button" type="submit" [disabled]="busy() || moveLoading()">Go</button></div>
+        </form>
+        <nav class="move-folder-nav" aria-label="Destination navigation">
+          <button class="button" type="button" [disabled]="busy() || moveLoading() || !moveFolder()" (click)="browseMoveFolder('')">Root</button>
+          <button class="button" type="button" [disabled]="busy() || moveLoading() || !moveFolder()" (click)="browseMoveFolder(moveParent())">Up one level</button>
+          <span [title]="'Root/' + moveFolder()">{{ moveFolder() || 'Root' }}</span>
+        </nav>
+        <ul class="move-folder-list" [attr.aria-busy]="moveLoading()" aria-label="Destination subfolders">
+          @if (moveLoading()) { <li class="move-folder-empty" role="status">Loading folders…</li> }
+          @else {
+            @for (node of moveChildren(); track node.path) {
+              <li><button type="button" [disabled]="busy()" (click)="browseMoveFolder(node.path)"><svg><use href="#folder"/></svg><span>{{ node.path.split('/').pop() }}</span><span aria-hidden="true">›</span></button></li>
+            } @empty { <li class="move-folder-empty">No subfolders here</li> }
+          }
+        </ul>
+        <label class="move-new-folder">New subfolder (optional)<input type="text" placeholder="Create inside the folder above" maxlength="255" [value]="moveNewFolder()" (input)="moveNewFolder.set($any($event.target).value); moveError.set('')" [disabled]="busy() || moveLoading()"></label>
+        @if (moveProgress(); as progress) {
+          <section class="move-progress" aria-label="File move progress" aria-live="polite">
+            <div class="move-progress-heading"><strong>{{ progress.phase === 'preparing' ? 'Preparing move…' : 'Moving files…' }}</strong><span>{{ movePercent() === null ? '' : movePercent() + '%' }}</span></div>
+            <progress aria-label="Bytes moved" max="100" [attr.value]="movePercent()"></progress>
+            @if (progress.currentFile) { <p class="move-progress-file" [title]="progress.currentFile">{{ progress.currentFile }}</p> }
+            <p>{{ progress.processedFiles }} / {{ progress.totalFiles }} files processed@if (progress.totalBytes > 0) { · {{ formatBytes(progress.completedBytes) }} / {{ formatBytes(progress.totalBytes) }} }</p>
+            <small>Keep this tab open. Refreshing can interrupt the move.</small>
+          </section>
+        }
+        @if (moveError()) { <p class="move-error" role="alert">{{ moveError() }}</p> }
+        <footer class="move-dialog-footer">
+          <p>To: <strong>Root/{{ moveFolder() }}{{ moveNewFolder().trim() ? (moveFolder() ? '/' : '') + moveNewFolder().trim() : '' }}</strong></p>
+          <button class="button" type="button" [disabled]="busy()" (click)="moveDialog.close()">Cancel</button>
+          <button class="button button-primary" type="button" [disabled]="busy() || loading() || moveLoading() || movePathPending() || !!moveError() || (!moveNewFolder().trim() && moveFolder() === currentFolder()) || !selected().size" (click)="confirmMove(moveDialog)">{{ busy() ? 'Moving…' : 'Move here' }}</button>
+        </footer>
+      </dialog>
       <div id="empty" class="empty" [hidden]="entries().length > 0">
         <svg><use href="#files"/></svg>
         <p>No files added yet</p>

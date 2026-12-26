@@ -938,21 +938,54 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       const { source, target, names } = data;
       if (data.targetProvider !== undefined && data.targetProvider !== currentStorage().id) { error(res, 409, 'Cross-provider transfers require a separate confirmed migration and are not supported here.'); return; }
       if (typeof source !== 'string' || typeof target !== 'string' || source === target || (source && !validFolderName(source)) || (target && !validFolderName(target)) || !Array.isArray(names) || !names.length || names.some(n => !validName(n))) { error(res, 400, 'Choose a different folder and valid file names.'); return; }
+      const streaming = data.progress === true;
+      const emit = event => {
+        if (streaming && !res.destroyed) res.write(`${JSON.stringify(event)}\n`);
+      };
       try {
         await folderPath(storageRoot(), source);
         await folderPath(storageRoot(), target, true);
-        const moved = [], failed = [];
-        for (const fileName of new Set(names)) {
+        const moved = [], failed = [], uniqueNames = [...new Set(names)];
+        const sizes = new Map();
+        let totalBytes = 0, completedBytes = 0, processedFiles = 0;
+        if (streaming) {
+          res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+          res.flushHeaders();
+          emit({ type: 'progress', phase: 'preparing', totalFiles: uniqueNames.length, processedFiles, totalBytes, completedBytes, currentFile: '' });
+          for (const name of uniqueNames) {
+            currentStorage().signal?.throwIfAborted();
+            try { const info = await currentStorage().stat(source, name); sizes.set(name, info); totalBytes += info.size; }
+            catch { /* Report unreadable files in the move loop. */ }
+          }
+        }
+        for (const fileName of uniqueNames) {
+          currentStorage().signal?.throwIfAborted();
+          let lastUpdate = 0;
+          const report = (bytes = 0, force = false) => {
+            const now = Date.now();
+            if (!force && now - lastUpdate < 150) return;
+            lastUpdate = now;
+            emit({ type: 'progress', phase: 'moving', totalFiles: uniqueNames.length, processedFiles, totalBytes, completedBytes: completedBytes + bytes, currentFile: fileName });
+          };
+          report(0, true);
           try {
-            const sourceInfo = await currentStorage().stat(source, fileName);
-            const candidate = await currentStorage().move(source, target, fileName);
+            const sourceInfo = streaming ? sizes.get(fileName) : await currentStorage().stat(source, fileName);
+            if (!sourceInfo) throw new Error('Source file unavailable.');
+            const candidate = await currentStorage().move(source, target, fileName, { onProgress: bytes => report(Math.min(bytes, sourceInfo.size)) });
             disableFileShares(source, fileName); disableFileShares(target, candidate);
             fileDb().moveFile(source, fileName, target, candidate, sourceInfo.size, IMAGE_TYPES.has(path.extname(candidate).toLowerCase()));
             moved.push(fileName);
+            completedBytes += sourceInfo.size;
           } catch { failed.push(fileName); res.storageNeedsReview = true; }
+          processedFiles++;
+          report(0, true);
         }
-        json(res, 200, { moved, failed });
-      } catch (err) { storageFailure(res, err, 409, 'Could not open or create that folder.'); }
+        if (streaming) { emit({ type: 'result', moved, failed }); res.end(); }
+        else json(res, 200, { moved, failed });
+      } catch (err) {
+        if (res.headersSent) { res.storageNeedsReview = true; emit({ type: 'error', error: 'Move interrupted. Refresh the folder listing to check which files moved.' }); res.end(); }
+        else storageFailure(res, err, 409, 'Could not open or create that folder.');
+      }
       return;
     }
     if (pathname === '/api/links' || pathname === '/api/notes') {

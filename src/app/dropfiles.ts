@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
-import { DropfilesApi, FolderNode, imageUrl, mediaPreviewUrl, isLinkNote, isLinkText, SavedFile, SavedItem, SavedLink, SavedNote, StorageLocation, StorageProvider, UiState } from './dropfiles-api';
+import { DropfilesApi, FolderNode, MoveProgress, imageUrl, mediaPreviewUrl, isLinkNote, isLinkText, SavedFile, SavedItem, SavedLink, SavedNote, StorageLocation, StorageProvider, UiState } from './dropfiles-api';
 import { AuthApi } from './auth-api';
 import { OfficePreviewComponent } from './office-preview';
 import { EbookPreviewComponent } from './ebook-preview';
@@ -45,6 +45,7 @@ export function markdownToHtml(markdown: string) {
   host: {
     '(window:dragover)': 'onWindowDragOver($event)',
     '(window:drop)': 'onWindowDrop($event)',
+    '(window:beforeunload)': 'warnMoving($event)',
     '(document:click)': 'closeSizeTooltip($event)',
   },
 })
@@ -118,20 +119,34 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly viewMode = signal<'list' | 'tiles'>('list');
   readonly filePage = signal(1);
   readonly pageDraft = signal('1');
-  readonly sortMode = signal<'name' | 'created' | 'modified'>('name');
+  readonly sortMode = signal<'name' | 'created' | 'modified' | 'size' | 'type'>('name');
+  readonly sortDirection = signal<'asc' | 'desc'>('asc');
   readonly renameTarget = signal<Entry | null>(null);
   readonly renameValue = signal('');
   readonly folderDeleteCount = signal(0);
   readonly folderDeletePhrase = signal('');
   readonly pageSize = 20;
   readonly pageCount = computed(() => Math.max(1, Math.ceil(this.entries().length / this.pageSize)));
-  readonly sortedEntries = computed(() => [...this.entries()].sort((a, b) => {
+  readonly sortedEntries = computed(() => {
     const mode = this.sortMode();
-    if (mode === 'name') return (a.savedName ?? a.file.name).localeCompare(b.savedName ?? b.file.name, undefined, { sensitivity: 'base' });
-    const aDate = mode === 'created' ? a.file.createdAt : a.file.modifiedAt;
-    const bDate = mode === 'created' ? b.file.createdAt : b.file.modifiedAt;
-    return (bDate ?? 0) - (aDate ?? 0);
-  }));
+    const direction = this.sortDirection() === 'asc' ? 1 : -1;
+    const extension = (name: string) => name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLocaleLowerCase() : '';
+    return [...this.entries()].sort((a, b) => {
+      const aName = a.savedName ?? a.file.name;
+      const bName = b.savedName ?? b.file.name;
+      const byName = () => aName.localeCompare(bName, undefined, { sensitivity: 'base' });
+      let comparison: number;
+      if (mode === 'name') comparison = byName();
+      else if (mode === 'size') comparison = (a.file.size ?? 0) - (b.file.size ?? 0) || byName();
+      else if (mode === 'type') comparison = extension(aName).localeCompare(extension(bName)) || byName();
+      else {
+        const aDate = mode === 'created' ? a.file.createdAt : a.file.modifiedAt;
+        const bDate = mode === 'created' ? b.file.createdAt : b.file.modifiedAt;
+        comparison = (aDate ?? 0) - (bDate ?? 0) || byName();
+      }
+      return comparison * direction;
+    });
+  });
   readonly visibleEntries = computed(() => {
     const max = this.pageCount();
     const page = Math.min(this.filePage(), max);
@@ -157,6 +172,21 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly folderMenuOpen = signal(false);
   readonly selected = signal(new Set<Entry>());
   readonly moveTarget = signal('new');
+  readonly moveFolder = signal('');
+  readonly movePath = signal('');
+  readonly movePathPending = computed(() => this.movePath().trim().replace(/^\/+|\/+$/g, '') !== this.moveFolder());
+  readonly moveChildren = signal<FolderNode[]>([]);
+  readonly moveLoading = signal(false);
+  readonly moveProgress = signal<MoveProgress | null>(null);
+  readonly movePercent = computed(() => {
+    const progress = this.moveProgress();
+    if (!progress || progress.phase === 'preparing') return null;
+    const ratio = progress.totalBytes > 0 ? progress.completedBytes / progress.totalBytes : progress.processedFiles / Math.max(1, progress.totalFiles);
+    return Math.min(99, Math.max(0, Math.floor(ratio * 100)));
+  });
+  readonly moveError = signal('');
+  readonly moveNewFolder = signal('');
+  private moveBrowseVersion = 0;
   readonly loading = signal(false);
   private listingVersion = 0;
   readonly savedEntries = computed(() => this.entries().filter(entry => entry.saved));
@@ -177,15 +207,25 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   ngOnInit() {
     try {
       const savedSort = window.localStorage.getItem('dropfiles-sort-mode');
-      if (savedSort === 'created' || savedSort === 'modified' || savedSort === 'name') this.sortMode.set(savedSort);
+      if (savedSort === 'created' || savedSort === 'modified' || savedSort === 'size' || savedSort === 'type' || savedSort === 'name') this.sortMode.set(savedSort);
+      const savedDirection = window.localStorage.getItem('dropfiles-sort-direction');
+      if (savedDirection === 'asc' || savedDirection === 'desc') this.sortDirection.set(savedDirection);
+      else if (this.sortMode() === 'created' || this.sortMode() === 'modified' || this.sortMode() === 'size') this.sortDirection.set('desc');
     } catch { /* Keep the default if storage is unavailable. */ }
     void this.checkAuth();
   }
 
   setSortMode(mode: string) {
-    if (mode !== 'name' && mode !== 'created' && mode !== 'modified') return;
+    if (mode !== 'name' && mode !== 'created' && mode !== 'modified' && mode !== 'size' && mode !== 'type') return;
     this.sortMode.set(mode);
+    this.setFilePage(1);
     try { window.localStorage.setItem('dropfiles-sort-mode', mode); } catch { /* Sorting still works without persistence. */ }
+  }
+
+  toggleSortDirection() {
+    this.sortDirection.update(direction => direction === 'asc' ? 'desc' : 'asc');
+    this.setFilePage(1);
+    try { window.localStorage.setItem('dropfiles-sort-direction', this.sortDirection()); } catch { /* Sorting still works without persistence. */ }
   }
 
   private async checkAuth() {
@@ -869,6 +909,60 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     if (picker) picker.value = this.currentFolder();
   }
 
+  warnMoving(event: BeforeUnloadEvent) {
+    if (!this.moveProgress()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  }
+
+  showMoveDialog(dialog: HTMLDialogElement) {
+    this.moveNewFolder.set('');
+    dialog.showModal();
+    void this.browseMoveFolder('');
+  }
+
+  moveParent() {
+    return parentFolder(this.moveFolder());
+  }
+
+  async browseMoveFolder(path: string) {
+    if (this.busy()) return;
+    const version = ++this.moveBrowseVersion;
+    this.moveLoading.set(false);
+    const folder = path.trim().replace(/^\/+|\/+$/g, '');
+    if (folder.split('/').some(part => part === '.' || part === '..') || folder.includes('\\')) {
+      this.moveError.set('Enter a folder path relative to Root, such as Photos/2026.');
+      return;
+    }
+    this.moveLoading.set(true);
+    this.moveError.set('');
+    try {
+      const children = await this.api.folderChildren(folder);
+      if (version !== this.moveBrowseVersion) return;
+      this.moveFolder.set(folder);
+      this.movePath.set(folder);
+      this.moveChildren.set(children);
+    } catch (error) {
+      if (version === this.moveBrowseVersion) this.moveError.set(error instanceof Error ? error.message : 'Could not open that folder.');
+    } finally {
+      if (version === this.moveBrowseVersion) this.moveLoading.set(false);
+    }
+  }
+
+  async confirmMove(dialog: HTMLDialogElement) {
+    if (this.moveLoading() || this.movePathPending() || this.busy() || this.loading() || !this.selected().size) return;
+    const name = this.moveNewFolder().trim();
+    if (name && (name === '.' || name === '..' || /[/\\]/.test(name))) {
+      this.moveError.set('Enter a single new folder name.');
+      return;
+    }
+    const target = name ? [this.moveFolder(), name].filter(Boolean).join('/') : this.moveFolder();
+    if (target === this.currentFolder()) return;
+    await this.moveSelected(target);
+    if (!this.notice().error) dialog.close();
+    else this.moveError.set(this.notice().text);
+  }
+
   submitMove(choice: string, newName: string) {
     if (choice === 'new' && !newName.trim()) {
       this.notice.set({ text: 'Enter a subfolder name.', error: true });
@@ -947,8 +1041,9 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     if (this.busy() || this.loading() || !this.selected().size || target === this.currentFolder()) return;
     this.busy.set(true);
     const nameOf = (entry: Entry) => entry.savedName ?? entry.file.name;
+    this.moveProgress.set({ phase: 'preparing', totalFiles: this.selected().size, processedFiles: 0, totalBytes: 0, completedBytes: 0, currentFile: '' });
     try {
-      const { moved, failed } = await this.api.group(this.currentFolder(), target, [...this.selected()].map(nameOf));
+      const { moved, failed } = await this.api.group(this.currentFolder(), target, [...this.selected()].map(nameOf), progress => this.moveProgress.set(progress));
       const movedNames = new Set(moved);
       this.entries.update(entries => entries.filter(entry => {
         if (!entry.saved || !movedNames.has(nameOf(entry))) return true;
@@ -958,12 +1053,9 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       this.setFilePage(this.filePage());
       this.selected.update(entries => new Set([...entries].filter(entry => !movedNames.has(nameOf(entry)))));
       if (!this.selected().size) this.moveTarget.set('new');
-      if (target && !this.subfolders().includes(target)) {
-        this.subfolders.update(folders => [...folders, target].sort((a, b) => a.localeCompare(b)));
-      }
       const text = `Moved ${moved.length} ${moved.length === 1 ? 'file' : 'files'} to ${target || this.folder()}.`;
       this.notice.set({ text: failed.length ? `${text} Couldn’t move ${failed.length}.` : text, error: failed.length > 0 });
-      if (moved.length && !failed.length && target) {
+      if (moved.length && !failed.length) {
         // Let openFolder run after the move operation releases its busy guard.
         this.busy.set(false);
         await Promise.all([this.refreshFolderTree(), this.openFolder(target)]);
@@ -971,6 +1063,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     } catch (error) {
       this.notice.set({ text: error instanceof Error ? error.message : 'Could not move the selected files.', error: true });
     } finally {
+      this.moveProgress.set(null);
       this.busy.set(false);
     }
   }
