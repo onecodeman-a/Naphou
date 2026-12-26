@@ -375,10 +375,21 @@
             </div>
             <div class="file-actions">
               @if (entry.saved) {
+                <div class="desktop-file-actions">
                 <button class="icon-button" type="button" [attr.data-tooltip]="isShared(fileShareUrl(entry)) ? 'Shared link enabled' : 'Share'" [attr.aria-label]="(isShared(fileShareUrl(entry)) ? 'Shared link enabled for ' : 'Share ') + (entry.savedName ?? entry.file.name)" (click)="openShare(fileShareUrl(entry), shareDialog)"><svg><use [attr.href]="isShared(fileShareUrl(entry)) ? '#shared' : '#share'"/></svg></button>
                 <a class="icon-button download-icon" [href]="api.downloadUrl(entry.savedName ?? entry.file.name, currentFolder(), entry.file.provider ?? currentProvider())" [attr.download]="entry.savedName ?? entry.file.name" [attr.aria-label]="'Download ' + (entry.savedName ?? entry.file.name)" [attr.data-tooltip]="'Download ' + (entry.savedName ?? entry.file.name)"><svg><use href="#download"/></svg></a>
                 <span class="saved saved-icon" role="img" aria-label="Saved" data-tooltip="Saved"><svg><use href="#check"/></svg></span>
                 <button type="button" class="icon-button" [disabled]="busy() || loading()" [attr.aria-label]="'Rename ' + (entry.savedName ?? entry.file.name)" [attr.data-tooltip]="'Rename ' + (entry.savedName ?? entry.file.name)" (click)="startRename(entry, renameDialog)"><svg><use href="#rename"/></svg></button>
+                </div>
+                <details class="mobile-file-details" #fileDetails>
+                  <summary class="icon-button" [attr.aria-label]="'Actions for ' + (entry.savedName ?? entry.file.name)" title="File actions"><svg><use href="#menu"/></svg></summary>
+                  <div class="mobile-file-menu">
+                    <span class="mobile-saved" title="This file is saved"><svg><use href="#check"/></svg> Saved</span>
+                    <button type="button" title="Share this file" (click)="fileDetails.open = false; openShare(fileShareUrl(entry), shareDialog)"><svg><use [attr.href]="isShared(fileShareUrl(entry)) ? '#shared' : '#share'"/></svg> {{ isShared(fileShareUrl(entry)) ? 'Shared link enabled' : 'Share' }}</button>
+                    <a [href]="api.downloadUrl(entry.savedName ?? entry.file.name, currentFolder(), entry.file.provider ?? currentProvider())" [attr.download]="entry.savedName ?? entry.file.name" title="Download this file" (click)="fileDetails.open = false"><svg><use href="#download"/></svg> Download</a>
+                    <button type="button" title="Rename this file" [disabled]="busy() || loading()" (click)="fileDetails.open = false; startRename(entry, renameDialog)"><svg><use href="#rename"/></svg> Rename</button>
+                  </div>
+                </details>
               }
               @if (entry.upload) {
                 <button type="button" class="icon-button remove" [disabled]="busy()"
