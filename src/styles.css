@@ -226,8 +226,11 @@ footer { padding: 18px 0 22px; display: flex; justify-content: center; align-ite
 #file-list { list-style: none; margin: 0; padding: 0; }
 .pagination { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; padding: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .pagination .button { min-height: 34px; padding: 7px 12px; border: 1px solid var(--line); background: #fff; color: var(--ink); }
+.pagination-page { display: inline-flex; align-items: center; gap: 6px; }
+.pagination-page input { width: 3.4em; padding: 6px 4px; text-align: center; }
+.pagination-status { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 600px) {
-  .pagination span { order: -1; width: 100%; text-align: center; }
+  .pagination-page { order: -1; width: 100%; justify-content: center; }
   .pagination .button { padding-inline: 8px; }
 }
 .file-row { min-height: 64px; display: flex; align-items: center; gap: 11px; padding: 10px 14px; }

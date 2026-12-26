@@ -12,7 +12,7 @@ let fixture: ComponentFixture<DropfilesComponent>;
 let app: DropfilesComponent;
 const trashApi = { trash: vi.fn<DropfilesApi['trash']>(), fileTrashAction: vi.fn<DropfilesApi['fileTrashAction']>() };
 const searchApi = { searchFiles: vi.fn<DropfilesApi['searchFiles']>() };
-let api: { images: ReturnType<typeof vi.fn<DropfilesApi['images']>>; folderTree: ReturnType<typeof vi.fn<DropfilesApi['folderTree']>>; folderSizes: ReturnType<typeof vi.fn<DropfilesApi['folderSizes']>>; settings: ReturnType<typeof vi.fn<DropfilesApi['settings']>>; state: ReturnType<typeof vi.fn<DropfilesApi['state']>>; shareState: ReturnType<typeof vi.fn<DropfilesApi['shareState']>>; setShare: ReturnType<typeof vi.fn<DropfilesApi['setShare']>>; saveState: ReturnType<typeof vi.fn<DropfilesApi['saveState']>>; links: ReturnType<typeof vi.fn<DropfilesApi['links']>>; saveLink: ReturnType<typeof vi.fn<DropfilesApi['saveLink']>>; updateLink: ReturnType<typeof vi.fn<DropfilesApi['updateLink']>>; deleteLinks: ReturnType<typeof vi.fn<DropfilesApi['deleteLinks']>>; upload: ReturnType<typeof vi.fn<DropfilesApi['upload']>>; group: ReturnType<typeof vi.fn<DropfilesApi['group']>>; deleteFiles: ReturnType<typeof vi.fn<DropfilesApi['deleteFiles']>>; downloadUrl: DropfilesApi['downloadUrl']; downloadZip: ReturnType<typeof vi.fn<DropfilesApi['downloadZip']>> };
+let api: { images: ReturnType<typeof vi.fn<DropfilesApi['images']>>; folderTree: ReturnType<typeof vi.fn<DropfilesApi['folderTree']>>; folderChildren: ReturnType<typeof vi.fn<DropfilesApi['folderChildren']>>; folderSizes: ReturnType<typeof vi.fn<DropfilesApi['folderSizes']>>; settings: ReturnType<typeof vi.fn<DropfilesApi['settings']>>; state: ReturnType<typeof vi.fn<DropfilesApi['state']>>; shareState: ReturnType<typeof vi.fn<DropfilesApi['shareState']>>; setShare: ReturnType<typeof vi.fn<DropfilesApi['setShare']>>; saveState: ReturnType<typeof vi.fn<DropfilesApi['saveState']>>; links: ReturnType<typeof vi.fn<DropfilesApi['links']>>; saveLink: ReturnType<typeof vi.fn<DropfilesApi['saveLink']>>; updateLink: ReturnType<typeof vi.fn<DropfilesApi['updateLink']>>; deleteLinks: ReturnType<typeof vi.fn<DropfilesApi['deleteLinks']>>; upload: ReturnType<typeof vi.fn<DropfilesApi['upload']>>; group: ReturnType<typeof vi.fn<DropfilesApi['group']>>; deleteFiles: ReturnType<typeof vi.fn<DropfilesApi['deleteFiles']>>; downloadUrl: DropfilesApi['downloadUrl']; downloadZip: ReturnType<typeof vi.fn<DropfilesApi['downloadZip']>> };
 const element = <T extends HTMLElement>(selector: string) => fixture.nativeElement.querySelector(selector) as T;
 
 beforeEach(() => {
@@ -20,9 +20,10 @@ beforeEach(() => {
   trashApi.fileTrashAction.mockReset().mockImplementation(async key => ({ changed: [key] }));
   searchApi.searchFiles.mockReset().mockResolvedValue({ matches: [], candidates: [], partial: false, contentOmitted: 0 });
   api = {
-    images: vi.fn<DropfilesApi['images']>().mockResolvedValue({ folder: 'saved-files', images: [] }),
+    images: vi.fn<DropfilesApi['images']>().mockResolvedValue({ folder: 'saved-files', images: [], folders: [] }),
     folderTree: vi.fn<DropfilesApi['folderTree']>().mockResolvedValue([]),
-    folderSizes: vi.fn<DropfilesApi['folderSizes']>().mockResolvedValue({ total: 0, folders: {} }),
+    folderChildren: vi.fn<DropfilesApi['folderChildren']>().mockResolvedValue([]),
+    folderSizes: vi.fn<DropfilesApi['folderSizes']>().mockResolvedValue({ total: 0, folders: {}, tree: [] }),
     settings: vi.fn<DropfilesApi['settings']>().mockResolvedValue({ uploadFolder: '/tmp/uploads', database: '/tmp/uploads/.dropfiles-data.sqlite', storageLocations: [{ key: 'uploadFolder', label: 'Files and folders', path: '/tmp/uploads' }, { key: 'database', label: 'SQLite database (links, metadata, app state)', path: '/tmp/uploads/.dropfiles-data.sqlite' }] }),
     state: vi.fn<DropfilesApi['state']>().mockResolvedValue({}),
     shareState: vi.fn<DropfilesApi['shareState']>().mockImplementation(async key => ({ key, enabled: false })),
@@ -222,7 +223,7 @@ describe('Dropfiles', () => {
   });
 
   it('selects the persisted folder in the folder sidebar', async () => {
-    api.folderTree.mockResolvedValue([{ path: 'Other', depth: 0 }, { path: 'Trips', depth: 0 }]);
+    api.folderChildren.mockImplementation(async (folder = '') => folder ? [] : [{ path: 'Other', depth: 0 }, { path: 'Trips', depth: 0 }]);
     api.state.mockResolvedValue({ tab: 'files', folder: 'Trips', view: 'list' });
     api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [], folders: ['Other', 'Trips'] });
     await openPage();
@@ -232,29 +233,35 @@ describe('Dropfiles', () => {
   });
 
   it('expands and collapses folder branches without navigating', async () => {
-    api.folderTree.mockResolvedValue([
-      { path: 'Trips', depth: 0 }, { path: 'Trips/Photos', depth: 1 },
-      { path: 'Trips/Photos/Day one', depth: 2 }, { path: 'Work', depth: 0 },
-    ]);
+    api.folderChildren.mockImplementation(async (folder = '') => {
+      if (!folder) return [{ path: 'Trips', depth: 0 }, { path: 'Work', depth: 0 }];
+      if (folder === 'Trips') return [{ path: 'Trips/Photos', depth: 1 }];
+      if (folder === 'Trips/Photos') return [{ path: 'Trips/Photos/Day one', depth: 2 }];
+      return [];
+    });
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [], folders: ['Trips', 'Work'] });
     await openPage();
     const links = (path: string) => element(`.folder-link[title="${path}"]`);
-    const click = (selector: string) => {
+    const click = async (selector: string) => {
       element<HTMLButtonElement>(selector).click();
+      await fixture.whenStable();
       fixture.detectChanges();
     };
     expect(links('Trips/Photos')).toBeNull();
-    click('[aria-label="Expand Trips"]');
+    expect(api.folderChildren).toHaveBeenCalledWith('');
+    await click('[aria-label="Expand Trips"]');
+    expect(api.folderChildren).toHaveBeenCalledWith('Trips');
     expect(links('Trips/Photos')).not.toBeNull();
     expect(links('Trips/Photos/Day one')).toBeNull();
-    click('[aria-label="Expand Trips/Photos"]');
+    await click('[aria-label="Expand Trips/Photos"]');
     expect(links('Trips/Photos/Day one')).not.toBeNull();
-    click('[aria-label="Collapse Trips"]');
+    await click('[aria-label="Collapse Trips"]');
     expect(links('Trips/Photos')).toBeNull();
     expect(links('Work')).not.toBeNull();
     expect(api.images).toHaveBeenCalledTimes(1);
-    click('.folder-sidebar-toggle');
+    await click('.folder-sidebar-toggle');
     expect(element<HTMLElement>('#folder-tree').hidden).toBe(true);
-    click('.folder-sidebar-toggle');
+    await click('.folder-sidebar-toggle');
     expect(element<HTMLElement>('#folder-tree').hidden).toBe(false);
   });
 
@@ -284,9 +291,19 @@ describe('Dropfiles', () => {
   });
 
   it('opens the ancestors of a restored nested folder', async () => {
-    api.folderTree.mockResolvedValue([{ path: 'Trips', depth: 0 }, { path: 'Trips/Photos', depth: 1 }]);
+    api.folderChildren.mockImplementation(async (folder = '') => {
+      if (!folder) return [{ path: 'Trips', depth: 0 }];
+      if (folder === 'Trips') return [{ path: 'Trips/Photos', depth: 1 }];
+      return [];
+    });
     api.state.mockResolvedValue({ tab: 'files', folder: 'Trips/Photos', view: 'list' });
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [], folders: [] });
     await openPage();
+    for (let round = 0; round < 4; round++) {
+      fixture.detectChanges();
+      await fixture.whenStable();
+    }
+    fixture.detectChanges();
     expect(element('[aria-label="Collapse Trips"]').getAttribute('aria-expanded')).toBe('true');
     expect(element('.folder-navigation [aria-current="location"]').textContent).toContain('Photos');
   });
@@ -324,13 +341,16 @@ describe('Dropfiles', () => {
     app.addFiles(Array.from({ length: 45 }, (_, i) => new File([String(i)], `file-${i}.txt`)));
     fixture.detectChanges();
     const button = (name: string) => element<HTMLButtonElement>(`.pagination [aria-label="${name} page"]`);
+    const pageInput = () => element<HTMLInputElement>('.pagination [aria-label="Go to page"]');
     const go = (name: string, page: number, count: number) => {
       button(name).click();
       fixture.detectChanges();
-      expect(element('.pagination').textContent).toContain(`Page ${page} of 3`);
+      expect(pageInput().value).toBe(String(page));
+      expect(element('.pagination-status').textContent).toContain(`Page ${page} of 3`);
       expect(fixture.nativeElement.querySelectorAll('#file-list > li')).toHaveLength(count);
     };
-    expect(element('.pagination').textContent).toContain('Page 3 of 3');
+    expect(pageInput().value).toBe('3');
+    expect(element('.pagination-status').textContent).toContain('Page 3 of 3');
     expect(button('Last').disabled).toBe(true);
     go('First', 1, 20);
     expect(button('First').disabled).toBe(true);
@@ -339,6 +359,33 @@ describe('Dropfiles', () => {
     expect(button('Next').disabled).toBe(true);
     go('Previous', 2, 20);
     go('Next', 3, 5);
+  });
+
+  it('jumps to a typed page and ignores invalid page numbers', async () => {
+    await openPage();
+    app.addFiles(Array.from({ length: 45 }, (_, i) => new File([String(i)], `file-${i}.txt`)));
+    fixture.detectChanges();
+    const pageInput = () => element<HTMLInputElement>('.pagination [aria-label="Go to page"]');
+    const jump = (value: string) => {
+      pageInput().value = value;
+      pageInput().dispatchEvent(new Event('input', { bubbles: true }));
+      fixture.detectChanges();
+      pageInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      fixture.detectChanges();
+    };
+    jump('2');
+    expect(pageInput().value).toBe('2');
+    expect(element('.pagination-status').textContent).toContain('Page 2 of 3');
+    expect(fixture.nativeElement.querySelectorAll('#file-list > li')).toHaveLength(20);
+    for (const value of ['', '0', '4', '1.5', 'two']) {
+      jump(value);
+      expect(pageInput().value).toBe('2');
+      expect(element('.pagination-status').textContent).toContain('Page 2 of 3');
+      expect(fixture.nativeElement.querySelectorAll('#file-list > li')).toHaveLength(20);
+    }
+    jump('1');
+    expect(pageInput().value).toBe('1');
+    expect(fixture.nativeElement.querySelectorAll('#file-list > li')).toHaveLength(20);
   });
 
   it('queues files through drag and drop and through the file picker', async () => {

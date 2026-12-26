@@ -14,6 +14,12 @@ beforeEach(() => {
 afterEach(() => http.verify());
 
 describe('DropfilesApi', () => {
+  it('loads one folder level for the sidebar tree', async () => {
+    const pending = api.folderChildren('Trips');
+    http.expectOne('/api/folders?folder=Trips').flush([{ path: 'Trips/Photos', depth: 1 }]);
+    expect(await pending).toEqual([{ path: 'Trips/Photos', depth: 1 }]);
+  });
+
   it('reads the folder name and saved images from the host', async () => {
     const data = { folder: 'Photos', images: [{ name: 'sky.png', size: 23 }] };
     const result = api.images();

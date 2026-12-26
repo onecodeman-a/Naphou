@@ -66,11 +66,35 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly links = signal<SavedItem[]>([]);
   readonly trash = signal<import('./dropfiles-api').TrashItem[]>([]);
   readonly notes = this.links;
-  readonly folderTree = signal<FolderNode[]>([]);
+  readonly folderLevels = signal<Record<string, FolderNode[]>>({});
+  readonly loadedFolders = signal(new Set<string>());
+  readonly folderTree = computed(() => {
+    const levels = this.folderLevels();
+    const nodes: FolderNode[] = [];
+    const walk = (parent: string) => {
+      for (const node of levels[parent] ?? []) {
+        nodes.push(node);
+        walk(node.path);
+      }
+    };
+    walk('');
+    return nodes;
+  });
+  readonly settingsFolderTree = signal<FolderNode[]>([]);
   readonly folderSidebarOpen = signal(true);
   readonly searchResultsVisible = signal(false);
   readonly expandedFolders = signal(new Set<string>());
-  readonly folderBranches = computed(() => new Set(this.folderTree().map(node => parentFolder(node.path))));
+  readonly folderBranches = computed(() => {
+    const levels = this.folderLevels();
+    const loaded = this.loadedFolders();
+    const branches = new Set<string>();
+    for (const children of Object.values(levels)) {
+      for (const node of children) {
+        if (!loaded.has(node.path) || (levels[node.path]?.length ?? 0) > 0) branches.add(node.path);
+      }
+    }
+    return branches;
+  });
   readonly visibleFolders = computed(() => {
     const expanded = this.expandedFolders();
     return this.folderTree().filter(node => {
@@ -93,6 +117,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly activeTab = signal<'files' | 'links' | 'trash' | 'settings'>('files');
   readonly viewMode = signal<'list' | 'tiles'>('list');
   readonly filePage = signal(1);
+  readonly pageDraft = signal('1');
   readonly sortMode = signal<'name' | 'created' | 'modified'>('name');
   readonly renameTarget = signal<Entry | null>(null);
   readonly renameValue = signal('');
@@ -134,7 +159,6 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly moveTarget = signal('new');
   readonly loading = signal(false);
   private listingVersion = 0;
-  private settingsPoll: ReturnType<typeof setInterval> | undefined;
   readonly savedEntries = computed(() => this.entries().filter(entry => entry.saved));
   readonly notice = signal({ text: '', error: false });
   readonly previewType = previewType;
@@ -199,6 +223,11 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     void this.loadSavedImages(this.currentFolder());
     void this.refreshFolderTree();
     void this.loadLinks();
+    if (this.currentFolder()) {
+      for (let parent = parentFolder(this.currentFolder()); parent; parent = parentFolder(parent)) {
+        void this.loadFolderLevel(parent);
+      }
+    }
   }
 
   async login() {
@@ -281,26 +310,30 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     this.menuOpen.set(false);
     if (tab === 'settings') {
       void this.openSettings();
-      if (this.settingsPoll) clearInterval(this.settingsPoll);
-      this.settingsPoll = setInterval(() => void this.refreshSettingsStructure(), 3000);
     } else {
       if (tab === 'trash') void this.refreshTrash();
-      if (this.settingsPoll) clearInterval(this.settingsPoll);
-      this.settingsPoll = undefined;
       this.saveUiState();
     }
   }
 
-  private async refreshFolderTree() {
-    try { this.folderTree.set(await this.api.folderTree()); } catch { /* Folder browsing still works with the current listing. */ }
+  private rememberFolderLevel(folder: string, children: FolderNode[]) {
+    this.folderLevels.update(levels => ({ ...levels, [folder]: children }));
+    this.loadedFolders.update(loaded => new Set(loaded).add(folder));
   }
 
-  private async refreshSettingsStructure() {
-    if (this.activeTab() !== 'settings' || this.destroyed) return;
-    const [tree, sizes] = await Promise.allSettled([this.api.folderTree(), this.api.folderSizes()]);
-    if (this.activeTab() !== 'settings' || this.destroyed) return;
-    if (tree.status === 'fulfilled') this.folderTree.set(tree.value);
-    if (sizes.status === 'fulfilled') this.folderSizes.set(sizes.value);
+  private async loadFolderLevel(folder: string, force = false) {
+    if (!force && this.loadedFolders().has(folder)) return;
+    this.rememberFolderLevel(folder, await this.api.folderChildren(folder));
+  }
+
+  private async refreshFolderTree() {
+    try {
+      await this.loadFolderLevel('', true);
+      const current = this.currentFolder();
+      const pending = new Set(this.expandedFolders());
+      for (let parent = current; parent; parent = parentFolder(parent)) pending.add(parent);
+      for (const folder of pending) await this.loadFolderLevel(folder, true);
+    } catch { /* Folder browsing still works with the current listing. */ }
   }
 
   async refreshStorage() {
@@ -318,9 +351,9 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     ++this.listingVersion;
     for (const entry of this.entries()) this.release(entry);
     this.entries.set([]); this.selected.set(new Set());
-    this.folderTree.set([]); this.expandedFolders.set(new Set());
-    this.folderSizes.set({ total: 0, folders: {} }); this.subfolders.set([]);
-    this.currentFolder.set(''); this.filePage.set(1); this.folder.set('Connecting to server…');
+    this.folderLevels.set({}); this.loadedFolders.set(new Set()); this.expandedFolders.set(new Set());
+    this.folderSizes.set({ total: 0, folders: {} }); this.settingsFolderTree.set([]); this.subfolders.set([]);
+    this.currentFolder.set(''); this.setFilePage(1); this.folder.set('Connecting to server…');
     this.currentProvider.set(id); this.api.provider = id;
     this.saveUiState();
     await Promise.all([this.loadSavedImages(''), this.refreshFolderTree()]);
@@ -353,9 +386,9 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   async openSettings() {
     void this.refreshStorage();
     try {
-      const [tree, settings, links, sizes] = await Promise.all([this.api.folderTree(), this.api.settings(), this.api.links(), this.api.folderSizes()]);
-      this.folderTree.set(tree);
+      const [settings, links, sizes] = await Promise.all([this.api.settings(), this.api.links(), this.api.folderSizes()]);
       this.folderSizes.set(sizes);
+      this.settingsFolderTree.set(sizes.tree ?? await this.api.folderTree());
       this.storageLocations.set(settings.storageLocations ?? [
         { key: 'uploadFolder', label: 'Files and folders', path: settings.uploadFolder },
         { key: 'database', label: 'SQLite database (links, metadata, app state)', path: settings.database },
@@ -366,7 +399,24 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   toggleStoragePaths() { this.showFullStoragePaths.update(show => !show); }
   toggleSizeFolder(folder: string) { this.expandedSizeFolders.update(open => { const next = new Set(open); next.has(folder) ? next.delete(folder) : next.add(folder); return next; }); }
   setViewMode(view: 'list' | 'tiles') { this.viewMode.set(view); this.saveUiState(); }
-  setFilePage(page: number) { this.filePage.set(Math.max(1, Math.min(this.pageCount(), page))); }
+  setFilePage(page: number) {
+    this.filePage.set(Math.max(1, Math.min(this.pageCount(), page)));
+    this.pageDraft.set(String(this.filePage()));
+  }
+  goToFilePage(input?: HTMLInputElement) {
+    const raw = (input?.value ?? this.pageDraft()).trim();
+    const page = Number(raw);
+    if (!/^\d+$/.test(raw) || page < 1 || page > this.pageCount()) {
+      this.restorePageDraft(input);
+      return;
+    }
+    this.setFilePage(page);
+    if (input) input.value = this.pageDraft();
+  }
+  restorePageDraft(input?: HTMLInputElement) {
+    this.pageDraft.set(String(this.filePage()));
+    if (input) input.value = this.pageDraft();
+  }
   async requestFolderDelete(dialog: HTMLDialogElement) {
     const folder = this.currentFolder();
     if (!folder || this.busy()) return;
@@ -401,7 +451,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     const parent = folder.includes('/') ? folder.slice(0, folder.lastIndexOf('/')) : '';
     this.selected.set(new Set());
     await this.openFolder(parent);
-    await Promise.all([this.refreshFolderTree(), this.api.folderSizes().then(sizes => this.folderSizes.set(sizes)).catch(() => {})]);
+    await this.refreshFolderTree();
     this.notice.set({ text: 'Folder deleted.', error: false });
   }
 
@@ -701,7 +751,6 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   ngOnDestroy() {
     this.destroyed = true;
     if (this.noteCopyTimer) clearTimeout(this.noteCopyTimer);
-    if (this.settingsPoll) clearInterval(this.settingsPoll);
     for (const entry of this.entries()) this.release(entry);
   }
 
@@ -721,6 +770,10 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       this.saveUiState();
       this.folder.set(folder);
       this.subfolders.set(folders ?? []);
+      if (folders) {
+        const depth = destination ? destination.split('/').length : 0;
+        this.rememberFolderLevel(destination, folders.map(name => ({ path: destination ? `${destination}/${name}` : name, depth })));
+      }
       this.entries.update(entries => {
         if (changed) {
           for (const entry of entries) if (entry.saved) this.release(entry);
@@ -734,7 +787,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       if (changed) {
         this.expandFolderAncestors(destination);
         this.selectAll(false);
-        this.filePage.set(1);
+        this.setFilePage(1);
       }
       this.setFilePage(this.filePage());
       void this.refreshShared(this.entries().filter(entry => entry.saved).map(entry => this.fileShareUrl(entry)));
@@ -761,12 +814,18 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     });
   }
 
-  toggleFolderBranch(path: string) {
-    this.expandedFolders.update(expanded => {
-      const next = new Set(expanded);
-      if (!next.delete(path)) next.add(path);
-      return next;
-    });
+  async toggleFolderBranch(path: string) {
+    if (this.expandedFolders().has(path)) {
+      this.expandedFolders.update(expanded => {
+        const next = new Set(expanded);
+        next.delete(path);
+        return next;
+      });
+      return;
+    }
+    try { await this.loadFolderLevel(path); }
+    catch { this.notice.set({ text: 'Could not load that folder.', error: true }); return; }
+    this.expandedFolders.update(expanded => new Set(expanded).add(path));
   }
 
   chooseFolder(destination: string) {
@@ -783,14 +842,14 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       const created = await this.api.createFolder(name, this.currentFolder());
       // Make the new folder selectable immediately; refresh from the server to
       // reconcile the tree (including any concurrently-created folders).
-      this.folderTree.update(tree => tree.some(node => node.path === created.path)
-        ? tree
-        : [...tree, { path: created.path, depth: created.path.split('/').length - 1 }]
-          .sort((a, b) => a.path.localeCompare(b.path)));
-      await Promise.all([
-        this.refreshFolderTree(),
-        this.api.folderSizes().then(sizes => this.folderSizes.set(sizes)).catch(() => {}),
-      ]);
+      const parent = this.currentFolder();
+      const depth = created.path.split('/').length - 1;
+      this.folderLevels.update(levels => {
+        const children = levels[parent] ?? [];
+        if (children.some(node => node.path === created.path)) return levels;
+        return { ...levels, [parent]: [...children, { path: created.path, depth }].sort((a, b) => a.path.localeCompare(b.path)) };
+      });
+      await this.refreshFolderTree();
       this.newFolderName.set('');
       dialog?.close();
       await this.openFolder(destination);

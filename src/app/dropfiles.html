@@ -98,15 +98,15 @@
           <div class="stat-card"><strong>{{ entries().length }}</strong><span>Files in current folder</span></div>
           <div class="stat-card size-stat"><strong>{{ formatBytes(folderSizes().total) }} <button type="button" class="size-info" aria-label="Show precise total storage size" [attr.aria-expanded]="sizeTooltipOpen()" (click)="sizeTooltipOpen.update(open => !open)"><svg><use href="#info"/></svg></button></strong><span>Total storage size</span>@if (sizeTooltipOpen()) { <span class="size-tooltip" role="status">{{ folderSizes().total.toLocaleString() }} bytes</span> }</div>
           <div class="stat-card"><strong>{{ links().length }}</strong><span>Saved notes and links</span></div>
-          <div class="stat-card"><strong>{{ folderTree().length + 1 }}</strong><span>Folders</span></div>
+          <div class="stat-card"><strong>{{ settingsFolderTree().length + 1 }}</strong><span>Folders</span></div>
         </div>
         <h2>Folder sizes</h2>
         <ul class="folder-sizes">
           <li><strong class="folder-size-name"><svg><use href="#folder"/></svg>Root</strong><span>{{ formatBytes(folderSizes().total) }}</span></li>
-          @for (node of folderTree(); track node.path) {
+          @for (node of settingsFolderTree(); track node.path) {
             <li [style.padding-left.px]="16 + node.depth * 22"><button type="button" class="size-folder-toggle" [attr.aria-expanded]="expandedSizeFolders().has(node.path)" (click)="toggleSizeFolder(node.path)">{{ expandedSizeFolders().has(node.path) ? '▾' : '▸' }} <svg><use href="#folder"/></svg> {{ node.path.split('/').at(-1) }}</button><span>{{ formatBytes(folderSizes().folders[node.path] ?? 0) }}</span></li>
             @if (expandedSizeFolders().has(node.path)) {
-              @for (child of folderTree(); track child.path) {
+              @for (child of settingsFolderTree(); track child.path) {
                 @if (child.path.startsWith(node.path + '/') && child.depth === node.depth + 1) {
                   <li class="folder-size-child" [style.padding-left.px]="32 + child.depth * 22"><span class="folder-size-name"><svg><use href="#folder"/></svg>{{ child.path.split('/').at(-1) }}</span><span>{{ formatBytes(folderSizes().folders[child.path] ?? 0) }}</span></li>
                 }
@@ -361,7 +361,8 @@
         <nav class="pagination" aria-label="File pages">
           <button class="button" type="button" aria-label="First page" [disabled]="filePage() <= 1" (click)="setFilePage(1)">First</button>
           <button class="button" type="button" aria-label="Previous page" [disabled]="filePage() <= 1" (click)="setFilePage(filePage() - 1)">Previous</button>
-          <span aria-live="polite">Page {{ filePage() }} of {{ pageCount() }}</span>
+          <span class="pagination-page">Page <input type="text" inputmode="numeric" autocomplete="off" aria-label="Go to page" [value]="pageDraft()" (input)="pageDraft.set($any($event.target).value)" (keydown.enter)="$event.preventDefault(); goToFilePage($any($event.target))" (blur)="restorePageDraft($any($event.target))"> of {{ pageCount() }}</span>
+          <span class="pagination-status" aria-live="polite">Page {{ filePage() }} of {{ pageCount() }}</span>
           <button class="button" type="button" aria-label="Next page" [disabled]="filePage() >= pageCount()" (click)="setFilePage(filePage() + 1)">Next</button>
           <button class="button" type="button" aria-label="Last page" [disabled]="filePage() >= pageCount()" (click)="setFilePage(pageCount())">Last</button>
         </nav>

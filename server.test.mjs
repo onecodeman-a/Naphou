@@ -341,8 +341,11 @@ test('Node backend supports the app API and serves the frontend', async t => {
     assert.equal((await postJson('/api/folders', { name: 'nested', parent: 'subfolder' })).status, 409);
     assert.equal((await upload('nested.txt', 'nested fixture', 'subfolder/nested')).status, 201);
     assert.equal(await (await get('/api/download?folder=subfolder%2Fnested&name=nested.txt')).text(), 'nested fixture');
+    assert.deepEqual(await (await get('/api/folders?folder=')).json(), [{ path: 'subfolder', depth: 0 }]);
+    assert.deepEqual(await (await get('/api/folders?folder=subfolder')).json(), [{ path: 'subfolder/nested', depth: 1 }]);
     const sizes = await (await get('/api/folder-sizes')).json();
     assert.equal(sizes.folders['subfolder/nested'], Buffer.byteLength('nested fixture'));
+    assert.deepEqual(sizes.tree, [{ path: 'subfolder', depth: 0 }, { path: 'subfolder/nested', depth: 1 }]);
     assert.deepEqual(await (await postJson('/api/folder-delete', { folder: 'subfolder' })).json(), {
       requiresConfirmation: true, fileCount: 2, confirmation: 'delete subfolder',
     });

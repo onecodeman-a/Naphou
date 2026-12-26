@@ -208,39 +208,82 @@ async function countRegularFiles(directory) {
   }
   return count;
 }
-async function folderSize(directory) {
+const byFolderName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
+async function directoryEntries(directory) {
   currentStorage()?.signal?.throwIfAborted();
-  let total = 0;
-  let children;
-  try { children = await readdir(directory, { withFileTypes: true }); } catch (err) { if (currentStorage()?.type === 'smb') throw err; return 0; }
-  for (const child of children) {
-    if (!validName(child.name) || child.isSymbolicLink()) continue;
-    try {
-      const absolute = path.join(directory, child.name);
-      const info = await lstat(absolute);
-      if (info.isFile() && !info.isSymbolicLink()) total += info.size;
-      else if (info.isDirectory() && !info.isSymbolicLink()) total += await folderSize(absolute);
-    } catch (err) { if (currentStorage()?.type === 'smb') throw err; }
+  try { return await readdir(directory, { withFileTypes: true }); }
+  catch (err) { if (currentStorage()?.type === 'smb') throw err; return []; }
+}
+async function entryKind(directory, child) {
+  if (!validName(child.name) || child.isSymbolicLink()) return null;
+  if (child.isDirectory()) return { kind: 'directory' };
+  if (child.isFile()) return { kind: 'file' };
+  try {
+    const info = await lstat(path.join(directory, child.name));
+    if (info.isSymbolicLink()) return null;
+    if (info.isDirectory()) return { kind: 'directory' };
+    if (info.isFile()) return { kind: 'file', size: info.size };
+  } catch (err) { if (currentStorage()?.type === 'smb') throw err; }
+  return null;
+}
+async function listChildFolders(root, folder = '') {
+  const directory = folder ? await folderPath(root, folder) : root;
+  const names = [];
+  for (const child of await directoryEntries(directory)) {
+    if ((await entryKind(directory, child))?.kind === 'directory') names.push(child.name);
   }
-  return total;
+  const depth = folder ? folder.split('/').length : 0;
+  return names.sort(byFolderName).map(name => ({ path: folder ? `${folder}/${name}` : name, depth }));
 }
 async function listFolders(root, output = [], prefix = '', depth = 0) {
   currentStorage()?.signal?.throwIfAborted();
   if (depth > 20 || output.length >= 2000) return output;
-  const children = await readdir(path.join(root, prefix), { withFileTypes: true });
-  const names = children.filter(d => d.isDirectory() && !d.isSymbolicLink() && validName(d.name)).map(d => d.name).sort((a,b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-  for (const child of names) {
+  const directory = prefix ? path.join(root, prefix) : root;
+  const names = [];
+  for (const child of await directoryEntries(directory)) {
+    if ((await entryKind(directory, child))?.kind === 'directory') names.push(child.name);
+  }
+  for (const child of names.sort(byFolderName)) {
     if (output.length >= 2000) break;
     const childPath = prefix ? `${prefix}/${child}` : child;
-    const absolute = path.join(root, childPath);
-    try {
-      const info = await lstat(absolute);
-      if (!info.isDirectory() || info.isSymbolicLink()) continue;
-      output.push({ path: childPath, depth });
-      await listFolders(root, output, childPath, depth + 1);
-    } catch (err) { if (currentStorage()?.type === 'smb') throw err; }
+    output.push({ path: childPath, depth });
+    await listFolders(root, output, childPath, depth + 1);
   }
   return output;
+}
+async function folderStats(root) {
+  const tree = [];
+  const folders = {};
+  async function walk(prefix, depth) {
+    currentStorage()?.signal?.throwIfAborted();
+    const directory = prefix ? path.join(root, prefix) : root;
+    const children = await directoryEntries(directory);
+    const names = [];
+    let total = 0;
+    for (const child of children) {
+      const entry = await entryKind(directory, child);
+      if (!entry) continue;
+      if (entry.kind === 'file') {
+        if (entry.size !== undefined) { total += entry.size; continue; }
+        try {
+          const info = await lstat(path.join(directory, child.name));
+          if (info.isFile() && !info.isSymbolicLink()) total += info.size;
+        } catch (err) { if (currentStorage()?.type === 'smb') throw err; }
+        continue;
+      }
+      names.push(child.name);
+    }
+    for (const child of names.sort(byFolderName)) {
+      const childPath = prefix ? `${prefix}/${child}` : child;
+      const listed = depth < 20 && tree.length < 2000;
+      if (listed) tree.push({ path: childPath, depth });
+      const size = await walk(childPath, depth + 1);
+      if (listed) folders[childPath] = size;
+      total += size;
+    }
+    return total;
+  }
+  return { total: await walk('', 0), folders, tree };
 }
 function validUrl(value) {
   if (typeof value !== 'string' || /[\x00-\x1f]/u.test(value)) return false;
@@ -709,6 +752,13 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       }); return;
     }
     if (req.method === 'GET' && pathname === '/api/folders') {
+      const folder = url.searchParams.get('folder');
+      if (folder !== null) {
+        if (folder && !validFolderName(folder)) { error(res, 400, 'Choose a valid folder.'); return; }
+        try { json(res, 200, await listChildFolders(storageRoot(), folder)); }
+        catch (err) { storageFailure(res, err, err.message === 'invalid-folder' || err.code === 'ENOENT' ? 404 : 500, 'Could not open that folder.'); }
+        return;
+      }
       json(res, 200, await listFolders(storageRoot())); return;
     }
     if (req.method === 'POST' && pathname === '/api/folders') {
@@ -755,10 +805,7 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
       return;
     }
     if (req.method === 'GET' && pathname === '/api/folder-sizes') {
-      const folders = await listFolders(storageRoot());
-      const sizes = [];
-      for (const folder of folders) sizes.push([folder.path, await folderSize(path.join(storageRoot(), folder.path))]);
-      json(res, 200, { total: await folderSize(storageRoot()), folders: Object.fromEntries(sizes) }); return;
+      json(res, 200, await folderStats(storageRoot())); return;
     }
     if (req.method === 'GET' && pathname === '/api/search') {
       const query = url.searchParams.get('q')?.trim() ?? '';

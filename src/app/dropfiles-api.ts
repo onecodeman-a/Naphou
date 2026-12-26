@@ -17,7 +17,7 @@ export const isLinkText = (value: string) => {
   try { const url = new URL(value.trim()); return url.protocol === 'http:' || url.protocol === 'https:'; } catch { return false; }
 };
 export interface FolderNode { path: string; depth: number }
-export interface FolderSizes { total: number; folders: Record<string, number> }
+export interface FolderSizes { total: number; folders: Record<string, number>; tree?: FolderNode[] }
 export interface StorageLocation { key: string; label: string; path: string; relativePath?: string }
 export interface ServerSettings { uploadFolder: string; database: string; storageLocations?: StorageLocation[] }
 export interface UiState { tab?: 'files' | 'links' | 'notes'; folder?: string; view?: 'list' | 'tiles'; provider?: string }
@@ -99,6 +99,11 @@ export class DropfilesApi {
 
   folderTree(): Promise<FolderNode[]> {
     return firstValueFrom(this.http.get<FolderNode[]>(providerRoute('/api/folders', this.provider)));
+  }
+
+  folderChildren(folder = ''): Promise<FolderNode[]> {
+    const params = new URLSearchParams({ folder });
+    return firstValueFrom(this.http.get<FolderNode[]>(providerRoute(`/api/folders?${params}`, this.provider)));
   }
 
   createFolder(name: string, parent = ''): Promise<{ name: string; path: string }> {
