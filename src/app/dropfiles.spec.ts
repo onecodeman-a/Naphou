@@ -51,7 +51,7 @@ beforeEach(() => {
   app = fixture.componentInstance;
 });
 
-afterEach(() => { fixture.destroy(); vi.unstubAllGlobals(); });
+afterEach(() => { fixture.destroy(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 async function openPage() {
   for (let round = 0; round < 4; round++) {
@@ -104,6 +104,20 @@ describe('Dropfiles', () => {
       expect(app.sortedEntries().map(entry => entry.file.name)).toEqual([...ascending].reverse());
       expect(app.entries()).toEqual(entries);
       expect(app.entries().map(entry => entry.file.name)).toEqual(['Alpha.txt', 'bravo.png', 'charlie.pdf']);
+    });
+
+    it('keeps folders ahead of sorted files in both views of a mixed folder', async () => {
+      api.folderChildren.mockResolvedValue([{ path: 'Zulu', depth: 0 }, { path: 'Beta', depth: 0 }]);
+      api.images.mockResolvedValue({ folder: 'root', folders: ['Zulu', 'Beta'], images: [], files: [{ name: 'a.txt', size: 20 }, { name: 'z.txt', size: 5 }] });
+      await openPage();
+      const names = () => Array.from(fixture.nativeElement.querySelectorAll('.queue .subfolder-name, .queue .file-name'), (row: Element) => row.textContent);
+      expect(names()).toEqual(['Beta', 'Zulu', 'a.txt', 'z.txt']);
+      app.toggleSortDirection(); fixture.detectChanges();
+      expect(names()).toEqual(['Zulu', 'Beta', 'z.txt', 'a.txt']);
+      app.setViewMode('tiles'); app.setSortMode('size'); fixture.detectChanges();
+      expect(names()).toEqual(['Beta', 'Zulu', 'a.txt', 'z.txt']);
+      app.toggleSortDirection(); fixture.detectChanges();
+      expect(names()).toEqual(['Beta', 'Zulu', 'z.txt', 'a.txt']);
     });
 
     it('toggles direction from the toolbar and persists it across sort methods', async () => {
@@ -246,6 +260,23 @@ describe('Dropfiles', () => {
     });
   });
 
+  it('fades out success messages after three seconds but keeps errors visible', async () => {
+    await openPage();
+    vi.useFakeTimers();
+    app.notice.set({ text: 'File renamed.', error: false }); fixture.detectChanges();
+    await vi.advanceTimersByTimeAsync(2999); fixture.detectChanges();
+    expect(element('#message').classList).not.toContain('fading');
+    await vi.advanceTimersByTimeAsync(1); fixture.detectChanges();
+    expect(element('#message').classList).toContain('fading');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(app.notice().text).toBe('');
+
+    app.notice.set({ text: 'Could not rename the file.', error: true }); fixture.detectChanges();
+    await vi.advanceTimersByTimeAsync(10000); fixture.detectChanges();
+    expect(app.notice().text).toBe('Could not rename the file.');
+    expect(element('#message').classList).not.toContain('fading');
+  });
+
   it('opens the rename dialog from the file action and submits the new name', async () => {
     api.images.mockResolvedValue({ folder: 'saved-files', images: [], files: [{ name: 'a.txt', size: 1, image: false }] });
     const renameFile = vi.fn().mockResolvedValue({ name: 'renamed.txt' });
@@ -305,6 +336,24 @@ describe('Dropfiles', () => {
     expect(element('[aria-label="Folder settings"]')).not.toBeNull();
   });
 
+  it('opens a direct subfolder from the file pane when the parent has no files', async () => {
+    api.state.mockResolvedValue({ tab: 'files', folder: 'Videos', view: 'list' });
+    api.images.mockImplementation(async folder => ({ folder: 'saved-files', files: [], images: [], folders: folder === 'Videos' ? ['Trips'] : [] }));
+    await openPage();
+    const child = element<HTMLButtonElement>('.current-subfolders button');
+    expect(child.textContent).toContain('Trips');
+    expect(element('#queue-title').textContent?.trim()).toBe('Subfolders 1');
+    expect(element<HTMLElement>('.sort-control').hidden).toBe(true);
+    expect(element<HTMLElement>('[aria-label="File view"]').hidden).toBe(true);
+    expect(element<HTMLElement>('#empty').hidden).toBe(true);
+    child.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(api.images).toHaveBeenLastCalledWith('Videos/Trips');
+    expect(element('.current-subfolders')).toBeNull();
+    expect(element<HTMLElement>('#empty').hidden).toBe(false);
+  });
+
   it('expands and collapses folder branches without navigating', async () => {
     api.folderChildren.mockImplementation(async (folder = '') => {
       if (!folder) return [{ path: 'Trips', depth: 0 }, { path: 'Work', depth: 0 }];
@@ -354,13 +403,34 @@ describe('Dropfiles', () => {
     fixture.detectChanges();
     expect(element('.trash-items').textContent).toContain('Test NAS · photos');
     trashApi.fileTrashAction.mockRejectedValueOnce(new Error('NAS unavailable'));
-    await app.restoreTrash(item);
+    element<HTMLInputElement>('.trash-items input').click();
+    await app.applyTrashAction('restore');
     expect(app.trash()).toEqual([item]);
-    expect(app.notice().text).toBe('NAS unavailable');
-    await app.restoreTrash(item);
+    expect(app.notice().text).toContain('NAS unavailable');
+    await app.applyTrashAction('restore');
     expect(trashApi.fileTrashAction).toHaveBeenLastCalledWith(item.key, 'restore');
     expect(app.trash()).toEqual([]);
     expect(api.images).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirms Trash actions and excludes unchecked or pending files as appropriate', async () => {
+    const confirmAction = vi.fn().mockReturnValue(false);
+    vi.stubGlobal('confirm', confirmAction);
+    await openPage();
+    const file = { kind: 'file', provider: 'nas', destination: 'NAS', folder: '', state: 'ready', deletedAt: '', label: 'A', key: 'file:a' } as const;
+    app.trash.set([file, { ...file, label: 'B', key: 'file:b' }, { ...file, key: 'file:pending', state: 'pending' }]);
+    app.toggleTrash(file.key, true);
+    await app.applyTrashAction('restore');
+    await app.applyTrashAction('purge');
+    await app.applyTrashAction('purge', true);
+    expect(confirmAction).toHaveBeenCalledTimes(3);
+    expect(trashApi.fileTrashAction).not.toHaveBeenCalled();
+    confirmAction.mockReturnValue(true);
+    await app.applyTrashAction('purge');
+    expect(trashApi.fileTrashAction.mock.calls).toEqual([['file:a', 'purge']]);
+    await app.applyTrashAction('purge', true);
+    expect(trashApi.fileTrashAction.mock.calls).toEqual([['file:a', 'purge'], ['file:b', 'purge']]);
+    expect(app.trash().map(item => item.key)).toEqual(['file:pending']);
   });
 
   it('opens the ancestors of a restored nested folder', async () => {
@@ -379,6 +449,22 @@ describe('Dropfiles', () => {
     fixture.detectChanges();
     expect(element('[aria-label="Collapse Trips"]').getAttribute('aria-expanded')).toBe('true');
     expect(element('.folder-navigation [aria-current="location"]').textContent).toContain('Photos');
+  });
+
+  it('starts the Settings folder sizes tree collapsed on each visit', async () => {
+    api.folderSizes.mockResolvedValue({ total: 12, folders: { Trips: 12, 'Trips/Photos': 12 }, tree: [{ path: 'Trips', depth: 0 }, { path: 'Trips/Photos', depth: 1 }] });
+    await openPage();
+    const visit = async () => { app.setTab('settings'); await fixture.whenStable(); fixture.detectChanges(); };
+    const rows = () => fixture.nativeElement.querySelectorAll('.folder-sizes li').length;
+    await visit();
+    expect(rows()).toBe(1);
+    element<HTMLButtonElement>('.folder-sizes button').click(); fixture.detectChanges();
+    expect(rows()).toBe(2);
+    element<HTMLButtonElement>('.folder-sizes li:nth-child(2) button').click(); fixture.detectChanges();
+    expect(rows()).toBe(3);
+    app.setTab('files'); await visit();
+    expect(rows()).toBe(1);
+    expect(element('.folder-sizes button').getAttribute('aria-expanded')).toBe('false');
   });
 
   it('shows server storage locations and folder sizes on the settings page', async () => {
@@ -682,9 +768,40 @@ describe('Dropfiles', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
   });
 
+  it('closes the mobile file actions menu when clicking outside it', async () => {
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [image] });
+    await openPage();
+    const details = element<HTMLDetailsElement>('.mobile-file-details');
+    details.open = true;
+    details.querySelector('.mobile-saved')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(details.open).toBe(true);
+    document.body.click();
+    expect(details.open).toBe(false);
+  });
+
+  it('opens the mobile file actions menu upward when there is not enough room below', async () => {
+    api.images.mockResolvedValue({ folder: 'saved-files', images: [image] });
+    await openPage();
+    const details = element<HTMLDetailsElement>('.mobile-file-details');
+    const menu = details.querySelector<HTMLElement>('.mobile-file-menu')!;
+    details.open = true;
+    vi.spyOn(details, 'getBoundingClientRect').mockReturnValue({ top: 520, bottom: 552, height: 32, width: 32, left: 0, right: 32, x: 0, y: 520, toJSON() { return {}; } });
+    vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue({ top: 552, bottom: 732, height: 180, width: 190, left: 0, right: 190, x: 0, y: 552, toJSON() { return {}; } });
+    vi.stubGlobal('innerHeight', 600);
+    app.placeMobileFileMenu(details);
+    expect(menu.classList.contains('opens-up')).toBe(true);
+    vi.spyOn(details, 'getBoundingClientRect').mockReturnValue({ top: 80, bottom: 112, height: 32, width: 32, left: 0, right: 32, x: 0, y: 80, toJSON() { return {}; } });
+    app.placeMobileFileMenu(details);
+    expect(menu.classList.contains('opens-up')).toBe(false);
+  });
+
   it('loads saved images on page initialization and does not queue them for upload', async () => {
     api.images.mockResolvedValue({ folder: 'Family photos', images: [image] });
     await openPage();
+    expect(element<HTMLElement>('#folder-label').hidden).toBe(true);
+    element<HTMLButtonElement>('.folder-help button').click();
+    fixture.detectChanges();
+    expect(element<HTMLElement>('#folder-label').hidden).toBe(false);
     expect(element('#folder-label').textContent?.trim()).toBe('Family photos');
     expect(app.entries()[0]).toMatchObject({ file: image, saved: true, previewUrl: '/api/image?name=beach+photo.png' });
     expect(element('#save').hidden).toBe(true);
@@ -902,6 +1019,7 @@ describe('Dropfiles', () => {
   it('reports when the root folder cannot be loaded', async () => {
     api.images.mockRejectedValue(new Error('Offline'));
     await openPage();
+    expect(element<HTMLElement>('#folder-label').hidden).toBe(true);
     expect(element('#folder-label').textContent?.trim()).toBe('Unavailable');
     expect(element('#message').textContent).toContain('Offline');
   });

@@ -1,5 +1,5 @@
-import { ChangeDetectionStrategy, Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
-import { DropfilesApi, FolderNode, MoveProgress, imageUrl, mediaPreviewUrl, isLinkNote, isLinkText, SavedFile, SavedItem, SavedLink, SavedNote, StorageLocation, StorageProvider, UiState } from './dropfiles-api';
+import { ChangeDetectionStrategy, Component, computed, effect, ElementRef, inject, OnDestroy, OnInit, signal, viewChild } from '@angular/core';
+import { DropfilesApi, FolderNode, MoveProgress, imageUrl, mediaPreviewUrl, isLinkNote, isLinkText, SavedFile, SavedItem, SavedLink, SavedNote, StorageLocation, StorageProvider, TrashItem, UiState } from './dropfiles-api';
 import { AuthApi } from './auth-api';
 import { OfficePreviewComponent } from './office-preview';
 import { EbookPreviewComponent } from './ebook-preview';
@@ -52,6 +52,7 @@ export function markdownToHtml(markdown: string) {
 export class DropfilesComponent implements OnInit, OnDestroy {
   readonly api = inject(DropfilesApi);
   readonly authApi = inject(AuthApi);
+  private readonly messageEl = viewChild<ElementRef<HTMLElement>>('message');
   readonly authenticated = signal(false);
   readonly menuOpen = signal(false);
   readonly sizeTooltipOpen = signal(false);
@@ -65,7 +66,10 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   private destroyed = false;
   readonly entries = signal<Entry[]>([]);
   readonly links = signal<SavedItem[]>([]);
-  readonly trash = signal<import('./dropfiles-api').TrashItem[]>([]);
+  readonly trash = signal<TrashItem[]>([]);
+  readonly selectedTrash = signal(new Set<string>());
+  readonly actionableTrash = computed(() => this.trash().filter(item => item.kind !== 'file' || item.state === 'ready'));
+  readonly checkedTrash = computed(() => this.actionableTrash().filter(item => this.selectedTrash().has(item.key)));
   readonly notes = this.links;
   readonly folderLevels = signal<Record<string, FolderNode[]>>({});
   readonly loadedFolders = signal(new Set<string>());
@@ -83,6 +87,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   });
   readonly settingsFolderTree = signal<FolderNode[]>([]);
   readonly folderSidebarOpen = signal(true);
+  readonly folderHelpOpen = signal(false);
   readonly searchResultsVisible = signal(false);
   readonly expandedFolders = signal(new Set<string>());
   readonly folderBranches = computed(() => {
@@ -107,6 +112,18 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   });
   readonly folderSizes = signal<{ total: number; folders: Record<string, number> }>({ total: 0, folders: {} });
   readonly expandedSizeFolders = signal(new Set<string>());
+  readonly sizeFolderParents = computed(() => new Set(this.settingsFolderTree().map(node => parentFolder(node.path))));
+  readonly visibleSizeFolders = computed(() => {
+    const open = this.expandedSizeFolders();
+    const visible = [{ path: '', depth: -1 }];
+    if (!open.has('')) return visible;
+    return visible.concat(this.settingsFolderTree().filter(node => {
+      for (let parent = parentFolder(node.path); parent; parent = parentFolder(parent)) {
+        if (!open.has(parent)) return false;
+      }
+      return true;
+    }));
+  });
   readonly storageLocations = signal<StorageLocation[]>([]);
   readonly providers = signal<StorageProvider[]>([{ id: 'local', type: 'local', label: 'Local disk', enabled: true, status: 'ready', message: '' }]);
   readonly currentProvider = signal('local');
@@ -167,7 +184,11 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly dragging = signal(false);
   readonly folder = signal('Connecting to server…');
   readonly currentFolder = signal('');
-  readonly subfolders = signal<string[]>([]);
+  readonly currentSubfolders = computed(() => {
+    const children = this.folderLevels()[this.currentFolder()] ?? [];
+    const direction = this.sortMode() === 'name' && this.sortDirection() === 'desc' ? -1 : 1;
+    return [...children].sort((a, b) => direction * a.path.localeCompare(b.path, undefined, { sensitivity: 'base' }));
+  });
   readonly newFolderName = signal('');
   readonly folderMenuOpen = signal(false);
   readonly selected = signal(new Set<Entry>());
@@ -191,6 +212,8 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   private listingVersion = 0;
   readonly savedEntries = computed(() => this.entries().filter(entry => entry.saved));
   readonly notice = signal({ text: '', error: false });
+  readonly noticeFading = signal(false);
+  private noticeTimers: ReturnType<typeof setTimeout>[] = [];
   readonly previewType = previewType;
   readonly activePreview = signal<({ kind: 'image'; entry?: Entry; downloadUrl?: string } | { kind: 'video' | 'audio'; downloadUrl: string } | { kind: 'office'; format: 'docx' | 'xlsx' } | { kind: 'ebook'; format: 'epub' | 'mobi' }) & { title: string; url: string } | null>(null);
   readonly mediaPreviewFailed = signal(false);
@@ -203,6 +226,35 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   readonly shareUrl = computed(() => this.shareKey() ? `${window.location.origin}${this.shareKey()}` : '');
   readonly pending = computed(() => this.entries().filter(entry => !entry.saved).length);
   readonly saveLabel = computed(() => this.busy() ? 'Saving…' : this.pending() === 1 ? 'Save file' : `Save ${this.pending()} files`);
+
+  constructor() {
+    // Show feedback above modal dialogs: a page banner alone sits behind their backdrop.
+    effect(() => {
+      const text = this.notice().text;
+      const message = this.messageEl()?.nativeElement;
+      if (!message || typeof message.showPopover !== 'function') return;
+      try {
+        if (message.matches(':popover-open')) message.hidePopover();
+        if (text) message.showPopover();
+      } catch { /* Old browsers can still show the in-page message. */ }
+    });
+    // Success messages dismiss themselves; errors stay until the next action replaces them.
+    effect(() => {
+      const { text, error } = this.notice();
+      this.clearNoticeTimers();
+      this.noticeFading.set(false);
+      if (!text || error) return;
+      this.noticeTimers = [
+        setTimeout(() => this.noticeFading.set(true), 3000),
+        setTimeout(() => this.notice.set({ text: '', error: false }), 3300),
+      ];
+    });
+  }
+
+  private clearNoticeTimers() {
+    for (const timer of this.noticeTimers) clearTimeout(timer);
+    this.noticeTimers = [];
+  }
 
   ngOnInit() {
     try {
@@ -338,14 +390,30 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     return `${(bytes / (1000 ** exponent)).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${units[exponent - 1]}`;
   }
 
+  placeMobileFileMenu(details: HTMLDetailsElement) {
+    const menu = details.querySelector<HTMLElement>('.mobile-file-menu');
+    if (!menu) return;
+    menu.classList.remove('opens-up');
+    if (!details.open) return;
+    const trigger = details.getBoundingClientRect();
+    const height = menu.getBoundingClientRect().height;
+    const spaceBelow = window.innerHeight - trigger.bottom;
+    const spaceAbove = trigger.top;
+    if (height > spaceBelow && spaceAbove > spaceBelow) menu.classList.add('opens-up');
+  }
+
   closeSizeTooltip(event: Event) {
     const target = event.target as HTMLElement | null;
     if (!target?.closest('.size-stat')) this.sizeTooltipOpen.set(false);
     if (!target?.closest('.folder-picker')) this.folderMenuOpen.set(false);
+    for (const details of document.querySelectorAll<HTMLDetailsElement>('details.mobile-file-details[open]')) {
+      if (!details.contains(target)) details.open = false;
+    }
   }
 
   setTab(tab: 'files' | 'links' | 'trash' | 'settings') {
     if (tab !== 'files') this.searchResultsVisible.set(false);
+    if (tab !== 'trash') this.selectedTrash.set(new Set());
     this.activeTab.set(tab);
     this.menuOpen.set(false);
     if (tab === 'settings') {
@@ -392,7 +460,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     for (const entry of this.entries()) this.release(entry);
     this.entries.set([]); this.selected.set(new Set());
     this.folderLevels.set({}); this.loadedFolders.set(new Set()); this.expandedFolders.set(new Set());
-    this.folderSizes.set({ total: 0, folders: {} }); this.settingsFolderTree.set([]); this.subfolders.set([]);
+    this.folderSizes.set({ total: 0, folders: {} }); this.settingsFolderTree.set([]);
     this.currentFolder.set(''); this.setFilePage(1); this.folder.set('Connecting to server…');
     this.currentProvider.set(id); this.api.provider = id;
     this.saveUiState();
@@ -424,6 +492,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   }
 
   async openSettings() {
+    this.expandedSizeFolders.set(new Set());
     void this.refreshStorage();
     try {
       const [settings, links, sizes] = await Promise.all([this.api.settings(), this.api.links(), this.api.folderSizes()]);
@@ -733,34 +802,36 @@ export class DropfilesComponent implements OnInit, OnDestroy {
     } catch (error) { this.notice.set({ text: error instanceof Error ? error.message : 'Could not delete notes.', error: true }); }
   }
 
-  async restoreTrash(item: import('./dropfiles-api').TrashItem) {
-    if (this.busy()) return;
-    this.busy.set(true);
-    try {
-      const { changed } = await (item.kind === 'file' ? this.api.fileTrashAction(item.key, 'restore') : this.api.restoreTrash([item.key]));
-      this.trash.update(items => items.filter(item => !changed.includes(item.key)));
-      if (item.kind !== 'file') await this.loadLinks();
-      else if (item.provider === this.currentProvider() && item.folder === this.currentFolder()) await this.loadSavedImages();
-      this.notice.set({ text: 'Item restored.', error: false });
-    } catch (error) {
-      if (item.kind === 'file') await this.refreshTrash();
-      this.notice.set({ text: error instanceof Error ? error.message : 'Could not restore item.', error: true });
-    }
-    finally { this.busy.set(false); }
+  toggleTrash(key: string, checked: boolean) {
+    this.selectedTrash.update(previous => { const next = new Set(previous); checked ? next.add(key) : next.delete(key); return next; });
   }
 
-  async purgeTrash(item: import('./dropfiles-api').TrashItem) {
-    if (this.busy() || !confirm('Permanently delete this item? This cannot be undone.')) return;
+  async applyTrashAction(action: 'restore' | 'purge', all = false) {
+    const items = all ? this.actionableTrash() : this.checkedTrash();
+    if (this.busy() || !items.length) return;
+    const scope = `${all ? 'all ' : ''}${items.length} ${all ? 'available' : 'selected'} ${items.length === 1 ? 'item' : 'items'}`;
+    const prompt = action === 'restore' ? `Restore ${scope} from Trash?` : `Permanently delete ${scope} from Trash? This cannot be undone.`;
+    if (!confirm(prompt)) return;
     this.busy.set(true);
+    const done = new Set<string>();
+    let detail = '';
+    const run = async (request: Promise<{ changed: string[] }>) => {
+      try { for (const key of (await request).changed) done.add(key); }
+      catch (error) { if (error instanceof Error) detail ||= error.message; }
+    };
     try {
-      const { changed } = await (item.kind === 'file' ? this.api.fileTrashAction(item.key, 'purge') : this.api.purgeTrash([item.key]));
-      this.trash.update(items => items.filter(item => !changed.includes(item.key)));
-      this.notice.set({ text: 'Item permanently deleted.', error: false });
-    } catch (error) {
-      if (item.kind === 'file') await this.refreshTrash();
-      this.notice.set({ text: error instanceof Error ? error.message : 'Could not permanently delete item.', error: true });
-    }
-    finally { this.busy.set(false); }
+      const keys = items.filter(item => item.kind !== 'file').map(item => item.key);
+      if (keys.length) await run(action === 'restore' ? this.api.restoreTrash(keys) : this.api.purgeTrash(keys));
+      for (const item of items) if (item.kind === 'file') await run(this.api.fileTrashAction(item.key, action));
+      const missing = items.length - done.size;
+      if (action === 'restore' && keys.some(key => done.has(key))) await this.loadLinks();
+      else if (missing) await this.refreshTrash();
+      this.trash.update(list => list.filter(item => !done.has(item.key)));
+      this.selectedTrash.set(new Set(this.checkedTrash().map(item => item.key)));
+      if (action === 'restore' && items.some(item => item.kind === 'file' && done.has(item.key) && item.provider === this.currentProvider() && item.folder === this.currentFolder())) await this.loadSavedImages();
+      const result = `${done.size} ${done.size === 1 ? 'item' : 'items'} ${action === 'restore' ? 'restored' : 'permanently deleted'}.`;
+      this.notice.set({ text: missing ? `${result} Could not confirm ${missing}. ${detail}`.trim() : result, error: missing > 0 });
+    } finally { this.busy.set(false); }
   }
 
   async saveLink() {
@@ -791,6 +862,7 @@ export class DropfilesComponent implements OnInit, OnDestroy {
   ngOnDestroy() {
     this.destroyed = true;
     if (this.noteCopyTimer) clearTimeout(this.noteCopyTimer);
+    this.clearNoticeTimers();
     for (const entry of this.entries()) this.release(entry);
   }
 
@@ -809,7 +881,6 @@ export class DropfilesComponent implements OnInit, OnDestroy {
       this.currentFolder.set(destination);
       this.saveUiState();
       this.folder.set(folder);
-      this.subfolders.set(folders ?? []);
       if (folders) {
         const depth = destination ? destination.split('/').length : 0;
         this.rememberFolderLevel(destination, folders.map(name => ({ path: destination ? `${destination}/${name}` : name, depth })));

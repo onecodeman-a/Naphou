@@ -57,16 +57,15 @@
     </nav>
     @if (activeTab() === 'files') {
       <section class="storage-picker" aria-label="Storage destination">
-        <label>Browse / upload destination
-          <select aria-label="Storage destination" [value]="currentProvider()" [disabled]="busy() || loading() || pending() > 0" (change)="chooseProvider($any($event.target).value)">
+        <label for="storage-destination">Browse / upload destination</label>
+          <select id="storage-destination" aria-label="Storage destination" [attr.aria-describedby]="pending() ? 'destination-help destination-pending' : 'destination-help'" [value]="currentProvider()" [disabled]="busy() || loading() || pending() > 0" (change)="chooseProvider($any($event.target).value)">
             @if (!providerConfigured()) { <option [value]="currentProvider()" [selected]="true" disabled>Unavailable destination ({{ currentProvider() }})</option> }
             @for (provider of providers(); track provider.id) {
               <option [value]="provider.id" [selected]="provider.id === currentProvider()" [disabled]="!provider.enabled">{{ provider.label }}{{ provider.status === 'ready' ? '' : ' (' + provider.status + ')' }}</option>
             }
           </select>
-        </label>
-        <p>New uploads go to this destination. Changing it does not move existing files.</p>
-        @if (pending()) { <p>Save or remove queued files before switching destinations.</p> }
+        <p id="destination-help">New uploads go to this destination. Changing it does not move existing files.</p>
+        @if (pending()) { <p id="destination-pending">Save or remove queued files before switching destinations.</p> }
       </section>
       <app-file-search [provider]="currentProvider()" [folder]="currentFolder()" (showResults)="searchResultsVisible.set($event)" (openFolder)="chooseFolder($event)"
         (previewFile)="openSavedPreview($event.item.name, $event.item.folder, $event.provider, dialog)" />
@@ -102,16 +101,16 @@
         </div>
         <h2>Folder sizes</h2>
         <ul class="folder-sizes">
-          <li><strong class="folder-size-name"><svg><use href="#folder"/></svg>Root</strong><span>{{ formatBytes(folderSizes().total) }}</span></li>
-          @for (node of settingsFolderTree(); track node.path) {
-            <li [style.padding-left.px]="16 + node.depth * 22"><button type="button" class="size-folder-toggle" [attr.aria-expanded]="expandedSizeFolders().has(node.path)" (click)="toggleSizeFolder(node.path)">{{ expandedSizeFolders().has(node.path) ? '▾' : '▸' }} <svg><use href="#folder"/></svg> {{ node.path.split('/').at(-1) }}</button><span>{{ formatBytes(folderSizes().folders[node.path] ?? 0) }}</span></li>
-            @if (expandedSizeFolders().has(node.path)) {
-              @for (child of settingsFolderTree(); track child.path) {
-                @if (child.path.startsWith(node.path + '/') && child.depth === node.depth + 1) {
-                  <li class="folder-size-child" [style.padding-left.px]="32 + child.depth * 22"><span class="folder-size-name"><svg><use href="#folder"/></svg>{{ child.path.split('/').at(-1) }}</span><span>{{ formatBytes(folderSizes().folders[child.path] ?? 0) }}</span></li>
-                }
+          @for (node of visibleSizeFolders(); track node.path) {
+            @let name = node.path.split('/').at(-1) || 'Root';
+            <li [style.padding-left.px]="8 + (node.depth + 1) * 18">
+              @if (sizeFolderParents().has(node.path)) {
+                <button type="button" class="size-folder-toggle" [attr.aria-expanded]="expandedSizeFolders().has(node.path)" (click)="toggleSizeFolder(node.path)"><span aria-hidden="true">{{ expandedSizeFolders().has(node.path) ? '▾' : '▸' }}</span><svg><use href="#folder"/></svg>{{ name }}</button>
+              } @else {
+                <span class="folder-size-name"><svg><use href="#folder"/></svg>{{ name }}</span>
               }
-            }
+              <span>{{ formatBytes(node.path ? (folderSizes().folders[node.path] ?? 0) : folderSizes().total) }}</span>
+            </li>
           }
         </ul>
         <div class="settings-section-heading"><h2>Storage locations</h2><button type="button" class="path-toggle" (click)="toggleStoragePaths()">{{ showFullStoragePaths() ? 'Show relative paths' : 'Show full paths' }}</button></div>
@@ -137,20 +136,20 @@
     <section class="destination" aria-labelledby="trash-title" [hidden]="activeTab() !== 'trash'">
       <span class="tile"><svg><use href="#trash"/></svg></span><div class="destination-copy"><h2 id="trash-title">Trash</h2>
         @if (trash().length) {
+          <div class="group-bar" role="group" aria-label="Trash actions">
+            <button class="button" type="button" [disabled]="busy() || !checkedTrash().length" (click)="applyTrashAction('restore')">Restore selected ({{ checkedTrash().length }})</button>
+            <button class="button danger" type="button" [disabled]="busy() || !checkedTrash().length" (click)="applyTrashAction('purge')">Delete selected permanently</button>
+            <button class="button danger" type="button" [disabled]="busy() || !actionableTrash().length" (click)="applyTrashAction('purge', true)">Delete all permanently</button>
+          </div>
           <ul class="saved-links trash-items">
             @for (item of trash(); track item.key) {
               <li>
+                <input #trashCheck type="checkbox" [attr.aria-label]="'Select ' + item.label" [disabled]="busy() || (item.kind === 'file' && item.state === 'pending')" [checked]="selectedTrash().has(item.key)" (change)="toggleTrash(item.key, trashCheck.checked)">
                 <div class="trash-item-copy"><strong>{{ item.label }}</strong>
                   @if (item.kind === 'file') { <small>{{ item.destination }} · {{ item.folder || 'Root' }}</small> }
                   <small>Deleted {{ item.deletedAt }}</small>
                 </div>
                 @if (item.kind === 'file' && item.state === 'pending') { <span>Needs operator review</span> }
-                @else {
-                  <div class="trash-item-actions">
-                    <button class="button link-action" type="button" [disabled]="busy()" (click)="restoreTrash(item)">Restore</button>
-                    <button class="button danger link-action" type="button" [disabled]="busy()" (click)="purgeTrash(item)">Delete permanently</button>
-                  </div>
-                }
               </li>
             }
           </ul>
@@ -226,7 +225,10 @@
       <span class="tile"><svg><use href="#folder"/></svg></span>
       <div class="destination-copy">
         <h2 id="destination-title">{{ currentFolder().split('/').at(-1) || 'Root' }}</h2>
-        <p id="folder-label">{{ folder() }}{{ currentFolder() ? ' / ' + currentFolder() : '' }}</p>
+        <span class="folder-help" (pointerenter)="$event.pointerType === 'mouse' && folderHelpOpen.set(true)" (pointerleave)="folderHelpOpen.set(false)">
+          <button type="button" aria-label="Show folder location" aria-describedby="folder-label" [attr.aria-expanded]="folderHelpOpen()" (focus)="folderHelpOpen.set(true)" (blur)="folderHelpOpen.set(false)" (click)="folderHelpOpen.set(true)" (keydown.escape)="folderHelpOpen.set(false)"><svg aria-hidden="true"><use href="#info"/></svg></button>
+          <span id="folder-label" role="tooltip" [hidden]="!folderHelpOpen()">{{ folder() }}{{ currentFolder() ? ' / ' + currentFolder() : '' }}</span>
+        </span>
       </div>
       <button type="button" class="button settings-button" aria-label="Folder settings" [disabled]="busy() || loading()" (click)="folderSettingsDialog.showModal()">Settings</button>
       <dialog #folderSettingsDialog class="create-folder-dialog" (click)="$event.target === folderSettingsDialog && folderSettingsDialog.close()">
@@ -266,11 +268,13 @@
       </dialog>
     </section>
     }
-    <p id="message" role="status" [hidden]="!notice().text" [class.error]="notice().error">{{ notice().text }}</p>
+    <p #message id="message" popover="manual" [attr.role]="notice().error ? 'alert' : 'status'" [class.error]="notice().error" [class.fading]="noticeFading()">{{ notice().text }}</p>
     <section class="queue" aria-labelledby="queue-title" [hidden]="activeTab() !== 'files' || searchResultsVisible()">
+      @let children = currentSubfolders();
+      @let foldersOnly = !entries().length && children.length > 0;
       <div class="queue-header">
-        <h2 id="queue-title">Files <span id="count">{{ entries().length }}</span></h2>
-        <div class="sort-control">
+        <h2 id="queue-title">{{ foldersOnly ? 'Subfolders' : children.length ? 'Folder contents' : 'Files' }} <span id="count">{{ children.length + entries().length }}</span></h2>
+        <div class="sort-control" [hidden]="foldersOnly">
           <label for="file-sort-mode">Sort by</label>
           <select id="file-sort-mode" aria-label="Sort files by" [value]="sortMode()" (change)="setSortMode($any($event.target).value)">
             <option value="name">Name</option><option value="created">Created</option><option value="modified">Modified</option><option value="size">File size</option><option value="type">File type</option>
@@ -278,17 +282,32 @@
           <button type="button" class="sort-direction" [title]="sortDirection() === 'asc' ? 'Ascending — switch to descending' : 'Descending — switch to ascending'"
             [attr.aria-label]="sortDirection() === 'asc' ? 'Sort order: ascending. Switch to descending' : 'Sort order: descending. Switch to ascending'" (click)="toggleSortDirection()"><span aria-hidden="true">{{ sortDirection() === 'asc' ? '↑' : '↓' }}</span></button>
         </div>
-        <div class="view-switch" role="group" aria-label="File view">
+        <div class="view-switch" role="group" aria-label="File view" [hidden]="foldersOnly">
           <button type="button" [class.active]="viewMode() === 'list'" [attr.aria-pressed]="viewMode() === 'list'" aria-label="List view" (click)="setViewMode('list')"><svg><use href="#list-view"/></svg></button>
           <button type="button" [class.active]="viewMode() === 'tiles'" [attr.aria-pressed]="viewMode() === 'tiles'" aria-label="Tile view" (click)="setViewMode('tiles')"><svg><use href="#tile-view"/></svg></button>
         </div>
         <button class="button button-primary" id="save" type="button" [hidden]="!pending()" [disabled]="busy() || loading()" (click)="saveFiles()">{{ saveLabel() }}</button>
       </div>
+      @if (children.length) {
+        <nav aria-label="Subfolders">
+          <ul class="current-subfolders">
+            @for (child of children; track child.path) {
+              <li>
+                <button type="button" [disabled]="busy() || loading()" (click)="chooseFolder(child.path)">
+                  <span class="tile" aria-hidden="true"><svg><use href="#folder"/></svg></span>
+                  <span class="subfolder-name">{{ child.path.split('/').at(-1) }}</span>
+                  <svg class="subfolder-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+                </button>
+              </li>
+            }
+          </ul>
+        </nav>
+      }
       @if (savedEntries().length) {
         <div class="group-bar">
           <label><input #all type="checkbox" [disabled]="busy() || loading()"
             [checked]="selected().size === savedEntries().length" [indeterminate]="selected().size > 0 && selected().size < savedEntries().length"
-            (change)="selectAll(all.checked)"> {{ selected().size ? selected().size + ' selected' : 'Select all' }}</label>
+            (change)="selectAll(all.checked)"> {{ selected().size ? selected().size + ' selected' : 'Select all files' }}</label>
           @if (selected().size) {
             <div class="selection-actions">
               <button class="button" type="button" [disabled]="busy() || loading()" (click)="downloadSelected()">Download</button>
@@ -337,7 +356,7 @@
           <button class="button button-primary" type="button" [disabled]="busy() || loading() || moveLoading() || movePathPending() || !!moveError() || (!moveNewFolder().trim() && moveFolder() === currentFolder()) || !selected().size" (click)="confirmMove(moveDialog)">{{ busy() ? 'Moving…' : 'Move here' }}</button>
         </footer>
       </dialog>
-      <div id="empty" class="empty" [hidden]="entries().length > 0">
+      <div id="empty" class="empty" [hidden]="entries().length > 0 || children.length > 0">
         <svg><use href="#files"/></svg>
         <p>No files added yet</p>
         <small>Files you drop will show up here.</small>
@@ -381,7 +400,7 @@
                 <span class="saved saved-icon" role="img" aria-label="Saved" data-tooltip="Saved"><svg><use href="#check"/></svg></span>
                 <button type="button" class="icon-button" [disabled]="busy() || loading()" [attr.aria-label]="'Rename ' + (entry.savedName ?? entry.file.name)" [attr.data-tooltip]="'Rename ' + (entry.savedName ?? entry.file.name)" (click)="startRename(entry, renameDialog)"><svg><use href="#rename"/></svg></button>
                 </div>
-                <details class="mobile-file-details" #fileDetails>
+                <details class="mobile-file-details" #fileDetails (toggle)="placeMobileFileMenu(fileDetails)">
                   <summary class="icon-button" [attr.aria-label]="'Actions for ' + (entry.savedName ?? entry.file.name)" title="File actions"><svg><use href="#menu"/></svg></summary>
                   <div class="mobile-file-menu">
                     <span class="mobile-saved" title="This file is saved"><svg><use href="#check"/></svg> Saved</span>
