@@ -312,7 +312,7 @@
         <small>Files you drop will show up here.</small>
       </div>
       <ul id="file-list" [class.tiles]="viewMode() === 'tiles'" [hidden]="!entries().length">
-        @for (entry of visibleEntries(); track entry.file.id ?? entry) {
+        @for (entry of visibleEntries(); track $index) {
           <li class="file-row">
             @if (entry.saved) {
               <input #selectedFile type="checkbox" [disabled]="busy() || loading()"

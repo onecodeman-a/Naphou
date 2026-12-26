@@ -361,6 +361,39 @@ describe('Dropfiles', () => {
     go('Next', 3, 5);
   });
 
+  it('rebinds SMB row names and actions for Next and typed page jumps', async () => {
+    const extensions = ['txt', 'jpg', 'pdf', 'mp4', 'docx', 'epub'];
+    const files = Array.from({ length: 89 }, (_, i) => ({
+      id: `id-${i}`, provider: 'nas', size: 1024, image: i % 6 === 1,
+      name: `${String(i).padStart(3, '0')}.${extensions[i % 6]}`,
+    }));
+    api.state.mockResolvedValue({ provider: 'nas' });
+    api.images.mockResolvedValue({ folder: 'archive', folders: [], files, images: [] });
+    await openPage();
+    const firstRow = element('.file-row');
+    const checkPage = (page: number) => {
+      const names = files.slice((page - 1) * 20, page * 20).map(file => file.name);
+      const rows = Array.from(fixture.nativeElement.querySelectorAll('.file-row')) as HTMLElement[];
+      expect(rows[0]).toBe(firstRow);
+      expect(element('.pagination-status').textContent).toContain(`Page ${page} of 5`);
+      expect(rows.map(row => row.querySelector('.file-name')?.textContent)).toEqual(names);
+      expect(rows.map(row => row.querySelector('a[download]')?.getAttribute('download'))).toEqual(names);
+    };
+    element('[aria-label="Next page"]').click();
+    fixture.detectChanges();
+    checkPage(2);
+    element<HTMLInputElement>('.file-row input[type="checkbox"]').click();
+    fixture.detectChanges();
+    expect([...app.selected()].map(entry => entry.file.name)).toEqual([files[20].name]);
+    const input = element<HTMLInputElement>('[aria-label="Go to page"]');
+    input.value = '5';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    checkPage(5);
+    expect(element<HTMLInputElement>('.file-row input[type="checkbox"]').checked).toBe(false);
+  });
+
   it('jumps to a typed page and ignores invalid page numbers', async () => {
     await openPage();
     app.addFiles(Array.from({ length: 45 }, (_, i) => new File([String(i)], `file-${i}.txt`)));
