@@ -124,7 +124,9 @@ Frontend source and unit tests are in `src/`; Node backend integration, security
 
 - Add one or more files by dragging them into the drop area or using **Browse files**. Uploads are saved to the root folder (or the currently open subfolder).
 - Duplicate filenames get numbered suffixes; existing files are not overwritten. The server accepts files up to 256 MB each.
-- Browse saved files in **List** or **Tile** view. The list is paginated at 20 files per page, and image thumbnails load lazily.
+- Open a folder in the sidebar to see its contents. Expanding a folder shows its immediate subfolders, not a repeat of the root listing.
+- If a folder contains only subfolders, the main pane shows **Subfolders** and a count instead of **Files 0**. Click or tap a row to open it. Long folder names wrap, and file sorting and view controls are hidden. A folder with neither files nor subfolders still shows the empty state.
+- When a folder contains both subfolders and files, the main pane lists its immediate subfolders first, followed by the files in **List** or **Tile** view. Sorting by **Name** applies the selected direction within each group. Sorting by size, type, or date reorders only the files; folders stay alphabetical. **Select all files** and the 20-files-per-page limit apply only to files.
 - Use **Search** to find saved files in any folder on the selected storage destination. Search matches file names, folder paths, type/extension, size, and created or modified dates (`YYYY-MM-DD`). Searches are case-insensitive. Click **Preview** on a supported result to open it without leaving the search.
 - Check **Also search document text** to look inside DOCX, XLSX, text-based PDF, unencrypted EPUB, and classic MOBI files (raw or PalmDOC-compressed). The browser reads eligible files on demand; Naphou does not build a persistent text index or send files to a separate service. Scans have file, size, and time limits, and results are marked if incomplete. Scanned PDFs require OCR elsewhere; DRM-protected books and unsupported MOBI variants are skipped.
 - Open supported image previews by clicking their thumbnail. Use the previous/next buttons or left/right arrow keys to browse images.
@@ -150,9 +152,11 @@ Frontend source and unit tests are in `src/`; Node backend integration, security
 
 ### Trash tab
 
-- **Restore** returns a file to its original destination and folder without overwriting anything. If the folder is missing, recreate it first. If the name is taken, move or rename the conflicting item first. Restoring does not re-enable public sharing.
-- **Delete permanently** removes the item after confirmation. There is no automatic expiry. Trashed files use space on their original destination until permanently deleted. If the SMB destination is offline, reconnect it and retry.
-- An entry marked **Needs operator review** was interrupted. Do not manually delete the hidden `.dropfiles-trash` directory: check the associated storage operation and verify the original and trashed copies before taking recovery action.
+- Check the files, notes, or links you want to act on. Choose **Restore selected** to bring them back or **Delete selected permanently** to remove just the checked items.
+- **Delete all permanently** removes every eligible item in Trash, **not just the checked items**. No selection is required. All three actions ask you to confirm the item count before making changes. Cancel leaves Trash unchanged; permanent deletion cannot be undone.
+- Restored files return to their original destination and folder without overwriting anything. If the folder is missing, recreate it first. If the name is taken, move or rename the conflicting item first. Restoring does not re-enable public sharing.
+- Trash does not expire automatically. Trashed files use space on their original destination until permanently deleted. If a batch only partly succeeds, check the result and the remaining items before retrying. For an offline SMB destination, reconnect it first.
+- An entry marked **Needs operator review** was interrupted. It cannot be selected and **Delete all permanently** skips it. Do not manually delete the hidden `.dropfiles-trash` directory: check the associated storage operation and verify the original and trashed copies before taking recovery action.
 
 ## Access and privacy
 

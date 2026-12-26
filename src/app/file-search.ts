@@ -17,7 +17,13 @@ const normalize = (value: string) => value.normalize('NFKC').toLowerCase();
         <button class="button button-primary" type="submit" [disabled]="query().trim().length < 2">Search</button>
         @if (submitted()) { <button class="button" type="button" (click)="clear()">Clear</button> }
       </div>
-      <label class="search-option"><input type="checkbox" [checked]="includeContents()" (change)="includeContents.set($any($event.target).checked)"> Also search document text <small>DOCX, XLSX, PDF, EPUB, MOBI · slower</small></label>
+      <div class="search-option">
+        <label><input type="checkbox" [checked]="includeContents()" (change)="includeContents.set($any($event.target).checked)"> Also search document text</label>
+        <span class="format-help" (pointerenter)="$event.pointerType === 'mouse' && showFormatHelp.set(true)" (pointerleave)="showFormatHelp.set(false)">
+          <button type="button" aria-label="Supported document formats" aria-describedby="search-format-tip" (focus)="showFormatHelp.set(true)" (click)="showFormatHelp.set(true)" (blur)="showFormatHelp.set(false)" (keydown.escape)="showFormatHelp.set(false)"><svg aria-hidden="true"><use href="#info"/></svg></button>
+          <span id="search-format-tip" role="tooltip" [hidden]="!showFormatHelp()">DOCX, XLSX, PDF, EPUB, MOBI. Searching document text may take longer.</span>
+        </span>
+      </div>
     </form>
     @if (submitted()) {
       <section class="search-results" aria-labelledby="file-search-title">
@@ -59,6 +65,11 @@ const normalize = (value: string) => value.normalize('NFKC').toLowerCase();
     .search-controls { display: flex; flex-wrap: wrap; gap: 6px; }
     .search-controls input { flex: 1 1 160px; min-width: 0; min-height: 38px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 14px; }
     .search-option { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+    .search-option label { display: inline-flex; align-items: center; gap: 6px; }
+    .format-help { position: relative; display: inline-flex; }
+    .format-help button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: help; }
+    .format-help svg { width: 16px; height: 16px; }
+    .format-help [role=tooltip] { position: absolute; z-index: 5; bottom: 100%; right: 0; width: min(190px, 75vw); padding: 8px 10px; border-radius: 7px; background: var(--ink); color: white; font-size: 12px; line-height: 1.4; }
     .search-results h2 { font-size: 16px; overflow-wrap: anywhere; }
     .search-results p, .search-hit { font-size: 13px; overflow-wrap: anywhere; }
     .search-note, small { color: var(--muted); }
@@ -79,6 +90,7 @@ export class FileSearchComponent implements OnChanges, OnDestroy {
   readonly previewFile = output<{ item: FileSearchItem; provider: string }>();
   readonly query = signal('');
   readonly includeContents = signal(false);
+  readonly showFormatHelp = signal(false);
   readonly submitted = signal('');
   readonly hits = signal<SearchHit[]>([]);
   readonly status = signal('');

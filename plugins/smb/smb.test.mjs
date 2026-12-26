@@ -231,6 +231,7 @@ test('quota and permission errors are typed', async () => {
   assert.equal(storageError({ code: 'ENOSPC' }).status, 507);
   assert.equal(storageError({ code: 'EDQUOT' }).status, 507);
   assert.equal(storageError({ code: 'EACCES' }).status, 403);
+  assert.deepEqual({ code: storageError({ code: 'EBUSY' }).code, status: storageError({ code: 'EBUSY' }).status }, { code: 'in-use', status: 409 });
   const broken = filesystemProvider({ id: 'broken', type: 'smb', acquire: async () => { throw Object.assign(new Error('private path'), { code: 'EDQUOT' }); } });
   await assert.rejects(broken.uploadStream('', 'x', Readable.from(['x'])));
 });

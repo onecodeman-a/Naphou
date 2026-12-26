@@ -20,8 +20,13 @@ const storageRoot = () => currentStorage()?.root ?? rootFolder;
 const fileDb = () => storageRegistry.metadata.forProvider(currentStorage()?.id ?? 'local');
 const storageFailure = (res, err, status, message) => {
   if (currentStorage()?.type === 'smb' || err instanceof StorageError) {
-    const safe = storageError(err); error(res, safe.status, safe.message);
-  } else error(res, status, message);
+    const safe = storageError(err);
+    if (safe.code === 'storage-unavailable') console.error('Storage operation failed', { code: safe.cause?.code, name: safe.cause?.name });
+    error(res, safe.status, safe.message);
+  } else {
+    if (err?.code) console.error('Storage operation failed', { code: err.code, name: err.name });
+    error(res, status, message);
+  }
 };
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -816,8 +821,7 @@ const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 15_
     if (req.method === 'GET' && pathname === '/api/images') {
       const store = currentStorage();
       const files = (await store.list(subfolder)).map(entry => ({ ...entry, image: IMAGE_TYPES.has(path.extname(entry.name).toLowerCase()) }));
-      const roots = await readdir(storageRoot(), { withFileTypes: true });
-      const folders = roots.filter(item => item.isDirectory() && !item.isSymbolicLink() && validName(item.name)).map(item => item.name).sort((a,b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+      const folders = (await listChildFolders(storageRoot(), subfolder)).map(node => path.basename(node.path));
       fileDb().syncFolder(subfolder, files);
       const identities = fileDb().identities(subfolder);
       const indexed = files.map(entry => ({ ...entry, id: identities.get(entry.name), provider: store.id }));
